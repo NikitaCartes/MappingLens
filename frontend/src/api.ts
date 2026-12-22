@@ -6,6 +6,8 @@ import type {
   DiffResponse,
   FileDiffResponse,
   HierarchyResponse,
+  HistoryResponse,
+  HistorySpan,
   ReferenceGroup,
   ReferenceResponse,
   ResourceDiffResponse,
@@ -15,6 +17,9 @@ import type {
   ResourceVersion,
   ResourceVersionListResponse,
   TokensResponse,
+  ValidateResponse,
+  ValidateSpan,
+  ValidateTarget,
   SearchNamespace,
   SearchResponse,
   SearchType,
@@ -41,8 +46,8 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function getJson<T>(url: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(url, { signal });
+async function getJson<T>(url: string, signal?: AbortSignal, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, { signal, ...init });
   if (!res.ok) {
     let message = `${res.status} ${res.statusText}`;
     try {
@@ -147,6 +152,34 @@ export function fetchBytecode(
   signal?: AbortSignal,
 ): Promise<BytecodeResponse> {
   return getJson<BytecodeResponse>(`${BASE}/bytecode/${v(version)}/${cls(className)}?namespace=${namespace}`, signal);
+}
+
+/** How a class or a member was named over the versions, oldest span first. */
+export function fetchHistory(
+  query: string,
+  namespace: SourceNamespace,
+  releasesOnly: boolean,
+  signal?: AbortSignal,
+): Promise<HistorySpan[]> {
+  const params = new URLSearchParams({ q: query, namespace, releasesOnly: String(releasesOnly) });
+  return getJson<HistoryResponse>(`${BASE}/history?${params.toString()}`, signal).then((r) => r.results[0]?.spans ?? []);
+}
+
+/** Whether a mixin target still applies in each version of a range, oldest span first. */
+export function validateTarget(
+  target: Omit<ValidateTarget, "id">,
+  from: string,
+  to: string,
+  namespace: SourceNamespace,
+  releasesOnly: boolean,
+  signal?: AbortSignal,
+): Promise<ValidateSpan[]> {
+  const params = new URLSearchParams({ from, to, releasesOnly: String(releasesOnly) });
+  return getJson<ValidateResponse>(`${BASE}/validate?${params.toString()}`, signal, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ namespace, targets: [{ id: "target", ...target }] }),
+  }).then((r) => r.results[0]?.spans ?? []);
 }
 
 /** Version that last changed each line of the class source. */

@@ -2,7 +2,7 @@ import { useState } from "react";
 
 /** navigator.clipboard needs a secure context (https, or localhost); a plain-http LAN address does not
  * qualify, so fall back to the old execCommand path, which has no such restriction. */
-async function copyToClipboard(text: string): Promise<boolean> {
+export async function copyToClipboard(text: string): Promise<boolean> {
   if (navigator.clipboard) {
     try {
       await navigator.clipboard.writeText(text);

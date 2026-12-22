@@ -6,6 +6,7 @@ import xyz.nikitacartes.mappinglens.db.tables.MethodTable
 import xyz.nikitacartes.mappinglens.db.tables.VersionTable
 import xyz.nikitacartes.mappinglens.model.ClassEntry
 import xyz.nikitacartes.mappinglens.model.ClassListResponse
+import xyz.nikitacartes.mappinglens.model.HealthResponse
 import xyz.nikitacartes.mappinglens.model.VersionInfo
 import xyz.nikitacartes.mappinglens.model.VersionListResponse
 import org.jetbrains.exposed.dao.id.EntityID
@@ -81,6 +82,13 @@ class VersionService(private val db: Database) {
                 (idPrefix == null || v.id.startsWith(idPrefix))
         }
         VersionListResponse(versions)
+    }
+
+    /** The first of [versionIds] the index does not hold, or null when it holds them all. */
+    fun firstUnknown(vararg versionIds: String): String? = transaction(db) {
+        val known = VersionTable.selectAll().where { VersionTable.versionId inList versionIds.toSet() }
+            .mapTo(HashSet()) { it[VersionTable.versionId] }
+        versionIds.firstOrNull { it !in known }
     }
 
     fun getVersion(versionId: String): VersionInfo? = transaction(db) {
@@ -178,6 +186,14 @@ class VersionService(private val db: Database) {
     fun latestReleaseInfo(): VersionInfo? {
         val id = latestRelease() ?: return null
         return getVersion(id)
+    }
+
+    /** Reads the index, so an answer means that the server can serve and not only that it runs. */
+    fun health(): HealthResponse = transaction(db) {
+        val newest = VersionTable.indexedAt.max()
+        val count = VersionTable.id.count()
+        val row = VersionTable.select(newest, count).single()
+        HealthResponse(status = "ok", versions = row[count], latestRelease = latestRelease(), indexedAt = row[newest])
     }
 
     private fun countsFor(versionRowId: Int): Triple<Long, Long, Long> {

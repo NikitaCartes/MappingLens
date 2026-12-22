@@ -62,8 +62,8 @@ class RoutesTest {
             routing {
                 versionRoutes(versionService)
                 translationRoutes(translationService)
-                searchRoutes(searchService, cfg(tmp))
-                diffRoutes(diffService)
+                searchRoutes(searchService, versionService, cfg(tmp))
+                diffRoutes(diffService, VersionService(db))
             }
         }
 
@@ -157,7 +157,7 @@ class RoutesTest {
 
         application {
             installJson()
-            routing { searchRoutes(searchService, cfg(tmp)) }
+            routing { searchRoutes(searchService, versionService, cfg(tmp)) }
         }
 
         val client = createClient {
@@ -176,7 +176,7 @@ class RoutesTest {
 
         application {
             installJson()
-            routing { diffRoutes(diffService) }
+            routing { diffRoutes(diffService, VersionService(db)) }
         }
 
         val client = createClient {
@@ -214,7 +214,7 @@ class RoutesTest {
 
         application {
             installJson()
-            routing { searchRoutes(searchService, cfg(tmp)) }
+            routing { searchRoutes(searchService, versionService, cfg(tmp)) }
         }
 
         val resp = client.get("/api/v1/search") {

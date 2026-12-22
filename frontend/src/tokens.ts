@@ -50,9 +50,47 @@ export function mixinEntry(t: Target): string {
   return `L${t.className};${t.member.name}${sep}${t.member.descriptor}`;
 }
 
-/** Reference-index query key + human title, matching the backend key format `owner[:name:desc]`. */
-export function referenceQuery(t: Target): { query: string; title: string } {
-  return t.member
-    ? { query: `${t.className}:${t.member.name}:${t.member.descriptor}`, title: `${simpleClassName(t.className)}.${t.member.name}` }
-    : { query: t.className, title: t.className };
+/** The key the backend and the address bar name a target by: `owner[:name:desc]`. */
+export function targetKey(t: Target): string {
+  return t.member ? `${t.className}:${t.member.name}:${t.member.descriptor}` : t.className;
+}
+
+export function parseTarget(key: string): Target {
+  const [className, name, descriptor] = key.split(":");
+  if (!name || !descriptor) return { className };
+  return { className, member: { type: descriptor.startsWith("(") ? "method" : "field", name, descriptor } };
+}
+
+export function targetTitle(t: Target): string {
+  const owner = simpleClassName(t.className);
+  return t.member ? `${owner}.${t.member.name}` : owner;
+}
+
+/**
+ * The token to show for a declaration, or for the first use of `use` inside it. `tokens` are in the
+ * order of the text. A member the file does not declare, such as an implicit constructor, falls back
+ * to its class.
+ */
+export function revealToken(tokens: SourceToken[], target: Target, use?: Target): SourceToken | undefined {
+  const { className, member } = target;
+  const declarations = tokens.filter((t) => t.declaration && t.className === className);
+  const declared =
+    (member &&
+      declarations.find(
+        (t) => t.type === member.type && t.name === member.name && (!member.descriptor || t.descriptor === member.descriptor),
+      )) ??
+    declarations.find((t) => t.type === "class");
+  if (!use) return declared;
+
+  // A call names the class it is made on, which can be a subclass of the one that was asked about.
+  const uses = tokens.filter(
+    (t) =>
+      !t.declaration &&
+      (use.member
+        ? t.name === use.member.name && t.descriptor === use.member.descriptor
+        : t.className === use.className),
+  );
+  const at = declared ? tokens.indexOf(declared) : -1;
+  const end = tokens.findIndex((t, i) => i > at && t.declaration && t.type === "method");
+  return uses.find((t) => tokens.indexOf(t) > at && (end < 0 || tokens.indexOf(t) < end)) ?? declared ?? uses[0];
 }

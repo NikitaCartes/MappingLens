@@ -8,6 +8,13 @@ cross-namespace comparison.
 The frontend is backed entirely by the MappingLens REST API; it does no decompilation
 of its own. (The in-browser decompiler/code-viewer is a separate project, `mcsrc`.)
 
+The address holds the state of the page: the version, the search, the open tab with its line, the
+compared pair or the resource. A copied link opens the same view. The other tabs live in the session
+storage of the browser.
+
+The context menu of the source view opens the definition (also F12 or Ctrl+Click), the references, the
+hierarchy, the history of a symbol and the check of a mixin target over a range of versions.
+
 ## Develop
 
 In dev, Vite proxies `/api` → `http://localhost:8080` (see `vite.config.ts`).

@@ -98,12 +98,11 @@ The sizes above are the retained heap of one entry, measured over 1.16.5, 1.21.4
 `reference-indexes` and `declarations` stay empty for every version `mappinglens-refs.db` and
 `mappinglens-decl.db` cover, so a complete index leaves both at zero.
 
-`symbol-solvers` is the exception, and no count can fix it. A solver starts at 12 MB and grows as it
-resolves classes, reaching 57 MB after 240 of them with no plateau in that range, so browsing a whole
-version through `/tokens` costs on the order of 0.5 to 1 GB. Evicting a solver returns none of that:
+`symbol-solvers` is the exception. A solver starts at 12 MB and grows as it resolves classes, reaching
+57 MB after 240 of them with no plateau in that range. Evicting a solver returns none of that:
 JavaParser holds every solver in `JavaParserFacade.instances`, a static `WeakHashMap` whose value
-holds its own key, so no entry of that map is ever collected. Give `serve` a heap that fits the
-versions it serves through `/tokens`, and restart it to reclaim.
+holds its own key, so no entry of that map is ever collected. The server therefore empties that map
+after every 200 resolved classes.
 
 `resources.repo` is the whole switch for the resource explorer, and the branches the clone holds
 are the granularity: the indexer reads `assets`, `diff`, `registries` and `atlas` and skips
@@ -123,7 +122,7 @@ path to a 61 MB reference index, so raising one trades heap for the work of rebu
 Nothing else is held: the index connections are opened and closed per request.
 
 **Ktor plugins:** ContentNegotiation (kotlinx JSON), CallLogging, CORS (`anyHost`, GET and POST,
-`Content-Type`), RateLimit (200 requests per 60 seconds on `/api/v1`), StatusPages
+`Content-Type`), RateLimit (200 requests per 60 seconds and client on `/api/v1`), StatusPages
 (`IllegalArgumentException` maps to `400 invalid_query`, everything else to `500 internal_error`),
 and a cache-headers plugin for successful `/api/v1` responses.
 
@@ -154,9 +153,11 @@ npm run build                            # static bundle in dist/
 ```
 
 `main()` reads `args[0]` as the subcommand only when it does not start with `-`. Any token other
-than `index`, `index-resources` or `serve` prints usage and exits with code 2.
+than `index`, `index-resources` or `serve` prints usage and exits with code 2. `index` exits with code
+1 when a version failed. The other versions are in the index then.
 
-For production, deploy `dist/` as static files and proxy `/api` to a running `serve`.
+For production, deploy `dist/` as static files and proxy `/api` to a running `serve`. Set `X-Real-IP`
+in the proxy to the client address, or all clients share one rate limit.
 
 ---
 
@@ -198,10 +199,15 @@ build context for both images is the project root, and volumes are declared in t
 4. Indexing, which is the only step that indexes, and which reads the store rather than a build's
    exit code: `index -force -versions=<...>` for versions whose files differ from
    `state/store.files`, then a plain `index` for versions missing from the database. The snapshot is
-   written only after success.
+   written only after success, so a version that failed is tried again in the next cycle.
 5. The resource explorer, unless `MCMETA_BRANCHES` is empty. A branch tip that moved rebuilds
    `index/mappinglens-resources.db` in full.
 6. A change in either index restarts `serve`, once per cycle.
+
+`serve` runs in a loop of its own, which starts it again 5 seconds after it exits. An
+`OutOfMemoryError` ends the process, because a server without memory keeps its port open and answers
+with errors. The `HEALTHCHECK` of the image reads `/health` once `serve` has started. The container
+counts as healthy during the first index build.
 
 Every version is compared, not only recent ones. When no mapping repository has moved and the set
 of unbuildable versions has not changed, the GitCraft run is skipped.
@@ -240,10 +246,13 @@ catch-all segments: the remaining path joins into a class internal name.
 | Endpoint            | Description                                 |
 |---------------------|---------------------------------------------|
 | `GET /`             | Text pointer to `/docs` and `/openapi.json` |
-| `GET /health`       | Liveness check. Returns `ok`                |
+| `GET /health`       | Index state, or `503` when it is unreadable |
 | `GET /openapi.json` | OpenAPI 3.1 as JSON                         |
 | `GET /openapi.yaml` | OpenAPI 3.1 as YAML                         |
 | `GET /docs`         | Swagger UI                                  |
+
+`/health` answers `{status, versions, latestRelease, indexedAt}`. `versions` counts the variants too.
+When the index files are not readable, the answer is `503 unhealthy`.
 
 ### Versions
 
@@ -268,7 +277,11 @@ answers by name either way.
 Parameters: `q` (required, and it accepts `Owner#member`, `Owner.member` or `Owner/member`),
 `version` (default: the latest release), `type` (`class`/`method`/`field`/`all`), `namespace`
 (`yarn`/`mojmap`/`intermediary`/`all`), `limit` (1 to 200, default 50), `offset`, `exact`,
-`includeSynthetic` (default `false`).
+`includeSynthetic` (default `false`). An unknown `version` returns `404`.
+
+A query with an owner reads the members of the classes of that name and of their supertypes. Dots and
+slashes mean the same, so a name copied from Java source works for a nested class as well. `Outer.Inner`
+reads as an owner and a member first, and as a class when no class has such a member.
 
 A member row carries the descriptor three times: `intermediaryDescriptor` as the index stores it,
 plus `yarnDescriptor` and `mojmapDescriptor`, rewritten through the classes of that version. The
@@ -308,7 +321,8 @@ resolves only when the name has a single match: an overloaded name gives `transl
 
 Parameters: `from`, `to` (required); `namespace` (for `/diff`: `yarn`/`mojmap`/`intermediary`; for
 `/diff/files` and `/diff/patch`: `yarn`/`mojmap`); `type`, `package`, `class`, `changeType`,
-`limit`.
+`limit`. An unknown version returns `404`. `/diff/files` and `/diff/patch` return
+`422 namespace_unavailable` when one of the versions does not carry the namespace.
 
 - `package` is a package-path prefix read in `namespace`. `class` targets exactly one class by
   internal name and lists its added, removed and renamed members with `owner` and JVM `descriptor`.
@@ -316,6 +330,8 @@ Parameters: `from`, `to` (required); `namespace` (for `/diff`: `yarn`/`mojmap`/`
 - `/diff/files?format=patch` and `/diff/patch` take `ignoreWhitespace` (default `false`), which
   collapses hunks that differ only in decompiler cosmetics. Patches are minimal by construction
   (Myers O(ND) diff).
+- `function` limits a patch to the declarations of one method, given as `tick` or `Entity#tick`. A
+  call of that name in another method does not count.
 
 ### Version history
 
@@ -567,13 +583,16 @@ When no clone is configured, or its index was never built, every endpoint answer
   when `sources.unobfuscated-intermediary-mappings` is set.
 - **`hasMojmap`** is also true on unobfuscated releases: the jar already carries Mojang's names, so
   `obfuscated` and `mojmap` return the same name there.
-- **Rate limit:** 200 requests per 60 seconds on `/api/v1`; meta endpoints are not limited.
+- **Rate limit:** 200 requests per 60 seconds on `/api/v1` for each client address; meta endpoints are
+  not limited. Behind a proxy the address comes from `X-Real-IP`, which the server reads only when the
+  peer has a loopback or private address.
+- **Caching:** a successful `GET` under `/api/v1` carries `Cache-Control: public, max-age=3600`,
+  because an index run changes the answers. `/resources/file` carries a month and `immutable`.
 
 ### Behavioral notes (for agents)
 
 - `search.totalResults` is the size of the current page, not the total match count.
-- `diff*` on an unknown version returns `200` with an empty result, not `404`.
-- `translate` and `compare` on an unknown version return `404`, not `422`.
+- `search`, `diff*`, `translate` and `compare` on an unknown version return `404`, not `422`.
 - `compare`: `to` is validated but does not affect the result.
 - `/diff/files`: `context`, `limit` and `function` are read only when `format=patch/git`.
 
@@ -585,7 +604,9 @@ The SQLite index holds `versions` (metadata, semver order, counts) and unified o
 `classes`/`methods`/`fields` (with `presence` in `{both, yarn_only, mojmap_only}`). It stores no
 decompiled source, bytecode or git blobs; those are read on demand from the read-only store.
 
-Four files sit beside it:
+Four files sit beside it. The reference index and the declaration index hold the name and the size of
+the jar each (version, namespace) was built from. An `index` run rebuilds a pair when its jar changed,
+which a new yarn build causes:
 
 - **`mappinglens-search.db`** holds one contentless FTS5 table for each version, named
   `search_v<version row id>`. FTS5 answers a prefix term by merging the doclists of every term with
@@ -619,7 +640,8 @@ Four files sit beside it:
   the tree, the diff, the history and the versions of a search hit. Beside it sit a contentless FTS5
   index over the 85k text blobs and 1.87M rows for the runs of a translation key. The whole file is
   313 MiB over 450 versions of four branches, and one build takes under two minutes. The bytes come
-  from the clone, through `git cat-file`.
+  from the clone, through `git cat-file`. A build writes `mappinglens-resources.db.tmp` and replaces
+  the index at the end, so `serve` answers from the old index until then.
 
 ### Members of an unobfuscated release
 
@@ -641,8 +663,8 @@ this fix carries the gap until the affected versions are re-indexed.
 
 ## Future plan
 
-1. **Frontend: full explorer.** A drill-down view over `/compare`, optional `translate`, `diff` and
-   `bytecode` integration, and possibly serving `dist/` from Ktor itself.
+1. **Frontend: full explorer.** A drill-down view over `/compare`, optional `translate` integration,
+   and possibly serving `dist/` from Ktor itself.
 2. **Search quality.** Better ranking: mapped over intermediary over obf, with a class/owner bonus.
 3. **Commit-accurate diff and history** through JGit, on top of the current jar-based hot path.
 4. **Phase 5 (low priority).** In-browser deobfuscation and decompilation, for versions without a

@@ -3,12 +3,13 @@ package xyz.nikitacartes.mappinglens.routes
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.model.ApiError
 import xyz.nikitacartes.mappinglens.service.SearchService
+import xyz.nikitacartes.mappinglens.service.VersionService
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 
-fun Route.searchRoutes(searchService: SearchService, config: AppConfig) {
+fun Route.searchRoutes(searchService: SearchService, versionService: VersionService, config: AppConfig) {
     get("/api/v1/search") {
         val q = call.request.queryParameters.required("q")
         if (q.isNullOrBlank()) {
@@ -24,6 +25,7 @@ fun Route.searchRoutes(searchService: SearchService, config: AppConfig) {
         val offset = call.intQuery("offset", 0, 0, Int.MAX_VALUE) ?: return@get
         val exact = call.booleanQuery("exact", false) ?: return@get
         val includeSynthetic = call.booleanQuery("includeSynthetic", false) ?: return@get
+        if (version != null && !call.versionsKnown(versionService, version)) return@get
 
         val response = searchService.search(q, version, type, namespace, limit, offset, exact, includeSynthetic)
         call.respond(response)

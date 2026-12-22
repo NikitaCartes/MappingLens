@@ -57,8 +57,8 @@ class RealDataRoutesAndOpenApiTest {
             routing {
                 versionRoutes(versionService)
                 translationRoutes(TranslationService(db, versionService))
-                searchRoutes(SearchService(db, versionService, Fixtures.dbPath(db)), config)
-                diffRoutes(DiffService(db))
+                searchRoutes(SearchService(db, versionService, Fixtures.dbPath(db)), versionService, config)
+                diffRoutes(DiffService(db), VersionService(db))
                 bytecodeRoutes(BytecodeService(config, db))
             }
         }
@@ -162,9 +162,9 @@ class RealDataRoutesAndOpenApiTest {
         application {
             installJson()
             routing {
-                searchRoutes(SearchService(db, versionService, Fixtures.dbPath(db)), config)
+                searchRoutes(SearchService(db, versionService, Fixtures.dbPath(db)), versionService, config)
                 translationRoutes(TranslationService(db, versionService))
-                diffRoutes(DiffService(db))
+                diffRoutes(DiffService(db), VersionService(db))
             }
         }
 

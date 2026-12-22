@@ -19,6 +19,7 @@ tags:
   - name: Exists
   - name: Validate
   - name: Resources
+  - name: Health
   - name: Docs
 paths:
   /api/v1/versions:
@@ -96,6 +97,9 @@ paths:
         - in: query
           name: q
           required: true
+          description: >
+            A name, a part of a name, or `Owner#member`. Dots and slashes mean the same, so a name
+            copied from Java source works.
           schema:
             type: string
             minLength: 1
@@ -149,6 +153,8 @@ paths:
                 $ref: "#/components/schemas/SearchResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/diff:
     get:
       tags: [Diff]
@@ -222,6 +228,8 @@ paths:
                 $ref: "#/components/schemas/DiffResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/diff/files:
     get:
       tags: [Diff]
@@ -257,7 +265,7 @@ paths:
           name: function
           schema:
             type: string
-          description: Optional method/function name filter used when `format=patch`.
+          description: Method filter used when `format=patch`, with the meaning it has on `/diff/patch`.
         - in: query
           name: context
           schema:
@@ -301,6 +309,10 @@ paths:
                 type: string
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
   /api/v1/diff/patch:
     get:
       tags: [Diff]
@@ -336,7 +348,9 @@ paths:
           name: function
           schema:
             type: string
-          description: Optional method/function name filter, e.g. `Block#getDefaultState` or `getDefaultState`.
+          description: >
+            Keeps the hunks inside the declarations of one method, given as `getDefaultState` or
+            `Block#getDefaultState`.
         - in: query
           name: context
           schema:
@@ -381,6 +395,10 @@ paths:
                 $ref: "#/components/schemas/PatchDiffResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
   /api/v1/translate:
     get:
       tags: [Translation]
@@ -1355,6 +1373,24 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/ResourcesDisabled"
+  /health:
+    get:
+      tags: [Health]
+      summary: State of the index
+      description: Not rate-limited. The health check of the API image reads this endpoint.
+      responses:
+        "200":
+          description: The index is readable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+        "503":
+          description: The index is not readable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
   /openapi.json:
     get:
       tags: [Docs]
@@ -1476,6 +1512,21 @@ components:
           type: string
         status:
           type: integer
+    HealthResponse:
+      type: object
+      required: [status, versions, latestRelease, indexedAt]
+      properties:
+        status:
+          type: string
+          enum: [ok]
+        versions:
+          type: integer
+          description: Indexed versions, variants included.
+        latestRelease:
+          type: [string, "null"]
+        indexedAt:
+          type: [string, "null"]
+          description: When the indexer last wrote a version.
     VersionInfo:
       type: object
       required: [id, releaseType, hasYarn, hasMojmap, hasIntermediary, classCount, methodCount, fieldCount, indexedAt]

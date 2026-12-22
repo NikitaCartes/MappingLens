@@ -10,6 +10,7 @@ import org.jetbrains.exposed.sql.transactions.transaction
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
+import java.sql.DriverManager
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
@@ -56,6 +57,33 @@ class ReadOnlyIndexTest {
                 plan.contains("${table}_stable_ident"),
                 "$table diff lookup no longer uses the identity index: $plan",
             )
+        }
+    }
+
+    /** An index built before a column existed used to stop the next `index` run at the first insert. */
+    @Test
+    fun `init brings an index of an older schema up to date`(@TempDir tmp: Path) {
+        val dbPath = tmp.resolve("old.db").toString()
+        val jdbcUrl = "jdbc:sqlite:${dbPath.replace('\\', '/')}"
+        DatabaseFactory.init(dbPath)
+        DriverManager.getConnection(jdbcUrl).use { conn ->
+            conn.createStatement().use { st ->
+                st.execute("DROP INDEX methods_stable_ident;")
+                st.execute("ALTER TABLE methods DROP COLUMN stable_desc;")
+                st.execute("ALTER TABLE versions DROP COLUMN variant_of;")
+            }
+        }
+
+        DatabaseFactory.init(dbPath)
+
+        DriverManager.getConnection(jdbcUrl).use { conn ->
+            conn.createStatement().use { st ->
+                st.executeQuery("SELECT stable_desc FROM methods").close()
+                st.executeQuery("SELECT variant_of FROM versions").close()
+                st.executeQuery("SELECT 1 FROM sqlite_master WHERE name = 'methods_stable_ident'").use { rs ->
+                    assertTrue(rs.next(), "the identity index comes back with the column")
+                }
+            }
         }
     }
 

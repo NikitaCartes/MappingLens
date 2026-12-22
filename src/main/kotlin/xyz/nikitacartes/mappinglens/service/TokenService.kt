@@ -2,22 +2,28 @@ package xyz.nikitacartes.mappinglens.service
 
 import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
-import com.github.javaparser.ast.body.ClassOrInterfaceDeclaration
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
 import com.github.javaparser.ast.body.VariableDeclarator
+import com.github.javaparser.ast.expr.AnnotationExpr
+import com.github.javaparser.ast.expr.Expression
 import com.github.javaparser.ast.expr.FieldAccessExpr
 import com.github.javaparser.ast.expr.MethodCallExpr
+import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.SimpleName
 import com.github.javaparser.ast.type.ClassOrInterfaceType
+import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
-import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedTypeDeclaration
 import com.github.javaparser.resolution.types.ResolvedPrimitiveType
 import com.github.javaparser.resolution.types.ResolvedType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
+import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFacade
+import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
@@ -26,6 +32,7 @@ import xyz.nikitacartes.mappinglens.config.lruCache
 import xyz.nikitacartes.mappinglens.model.SourceToken
 import xyz.nikitacartes.mappinglens.model.TokensResponse
 import java.util.Optional
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Resolves every class/method/field identifier in a decompiled `.java` to its owner/name/descriptor
@@ -41,10 +48,11 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
     // Resolving one class costs 3.6 to 4.1s measured over 1.21.4, almost all of it JavaParser symbol
     // resolution, so a resolved class is worth holding. An entry is the whole class source plus a
     // token for each identifier: 40 KB for an average class, 970 KB for one of the largest.
-    // `cache.tokens` bounds this map. `cache.symbol-solvers` bounds the count of the other one and
-    // not its heap, see CacheConfig.symbolSolvers.
-    private val solverCache = lruCache<Pair<String, String>, Optional<JavaSymbolSolver>>(config.cache.symbolSolvers)
+    // `cache.tokens` bounds this map and `cache.symbol-solvers` the other one. The heap of a solver
+    // is bounded by [releaseSolverMemory].
+    private val solverCache = lruCache<Pair<String, String>, Optional<TypeSolver>>(config.cache.symbolSolvers)
     private val tokenCache = lruCache<Triple<String, String, String>, TokensResponse>(config.cache.tokens)
+    private val resolvedClasses = AtomicInteger()
 
     fun tokens(versionId: String, className: String, namespace: String): TokensResponse? {
         if (namespace != "yarn" && namespace != "mojmap") return null
@@ -53,10 +61,23 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
         val solver = solverFor(versionId, namespace) ?: return null
         val resp = TokensResponse(versionId, className, namespace, src.source, tokensFor(src.source, solver))
         tokenCache[Triple(versionId, className, namespace)] = resp
+        releaseSolverMemory()
         return resp
     }
 
-    private fun solverFor(versionId: String, namespace: String): JavaSymbolSolver? {
+    /**
+     * Empties the static map in which JavaParser keeps every solver it has seen, once per
+     * [CLASSES_PER_RELEASE] resolved classes. An entry of that map holds its own key, so it is never
+     * collected, and it grows by about 0.2 MB with each class. A request that runs at the same time
+     * loses what was memoized and resolves it again.
+     */
+    private fun releaseSolverMemory() {
+        if (resolvedClasses.incrementAndGet() % CLASSES_PER_RELEASE != 0) return
+        // `get` locks the class and `clearInstances` does not, and the map underneath is not concurrent.
+        synchronized(JavaParserFacade::class.java) { JavaParserFacade.clearInstances() }
+    }
+
+    private fun solverFor(versionId: String, namespace: String): TypeSolver? {
         val key = versionId to namespace
         solverCache[key]?.let { return it.orElse(null) }
         val built = buildSolver(versionId, namespace)
@@ -64,7 +85,7 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
         return built.orElse(null)
     }
 
-    private fun buildSolver(versionId: String, namespace: String): Optional<JavaSymbolSolver> {
+    private fun buildSolver(versionId: String, namespace: String): Optional<TypeSolver> {
         val jar = config.sources.remappedJar(versionId, namespace) ?: return Optional.empty()
         val combined = CombinedTypeSolver()
         combined.add(ReflectionTypeSolver()) // JDK types
@@ -72,10 +93,7 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
         // Minecraft's own dependencies (Guava, Brigadier, DataFixerUpper, fastutil, …) so that
         // library-typed identifiers resolve instead of being silently dropped by emit()'s catch.
         // Keeps ~one JarFile handle open per lib per (version, ns). Construction costs 8 to 23ms
-        // with no library and 570 to 1096ms with all of them, so rebuilding one is cheap. Freeing
-        // one is not possible: a solver stays reachable from a JavaParser static after eviction, so
-        // `cache.symbol-solvers` bounds how many are built, not how much they hold. The measurements
-        // and the one lever JavaParser offers are in CacheConfig.symbolSolvers.
+        // with no library and 570 to 1096ms with all of them, so rebuilding one is cheap.
         for (lib in config.sources.libraryJars(versionId)) {
             try {
                 combined.add(JarTypeSolver(lib))
@@ -83,21 +101,23 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
                 // Unreadable/native jar: skip; a missing lib only costs a few unresolved tokens.
             }
         }
-        return Optional.of(JavaSymbolSolver(combined))
+        return Optional.of(combined)
     }
 
     companion object {
-        /** Resolve all tokens in [source] using [symbolSolver]. Pure — testable with any TypeSolver. */
-        fun tokensFor(source: String, symbolSolver: JavaSymbolSolver): List<SourceToken> {
+        private const val CLASSES_PER_RELEASE = 200
+
+        /** Resolve all tokens in [source] using [solver]. Pure — testable with any TypeSolver. */
+        fun tokensFor(source: String, solver: TypeSolver): List<SourceToken> {
             val config = ParserConfiguration()
-                .setSymbolResolver(symbolSolver)
+                .setSymbolResolver(JavaSymbolSolver(solver))
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
             val cu = JavaParser(config).parse(source).result.orElse(null) ?: return emptyList()
 
             val tokens = ArrayList<SourceToken>()
             cu.walk { node ->
                 try {
-                    emit(node, tokens)
+                    emit(node, solver, tokens)
                 } catch (_: Throwable) {
                     // Unresolved symbol (missing classpath entry, decompiler quirk): skip this identifier.
                 }
@@ -105,7 +125,7 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
             return tokens
         }
 
-        private fun emit(node: Node, out: MutableList<SourceToken>) {
+        private fun emit(node: Node, solver: TypeSolver, out: MutableList<SourceToken>) {
             when (node) {
                 is MethodCallExpr -> methodToken(node.name, node.resolve(), declaration = false, out)
                 is MethodDeclaration -> methodToken(node.name, node.resolve(), declaration = true, out)
@@ -116,18 +136,44 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
                         classToken(node.name, internalOf(decl), declaration = false, out)
                     }
                 }
-                is ClassOrInterfaceDeclaration ->
-                    (node.resolve() as? ResolvedReferenceTypeDeclaration)?.let {
-                        classToken(node.name, internalOf(it), declaration = true, out)
-                    }
-                is FieldAccessExpr -> fieldToken(node.name, node.resolve(), declaration = false, out)
-                is NameExpr -> fieldToken(node.name, node.resolve(), declaration = false, out)
+                is TypeDeclaration<*> -> classToken(node.name, internalOf(node.resolve()), declaration = true, out)
+                is ImportDeclaration -> importToken(node, solver, out)
+                is AnnotationExpr -> classToken(lastSegment(node.name), internalOf(node.resolve()), declaration = false, out)
+                is FieldAccessExpr -> valueOrClassToken(node, node.name, solver, out)
+                is NameExpr -> valueOrClassToken(node, node.name, solver, out)
                 is VariableDeclarator -> {
                     if (node.parentNode.orElse(null) is FieldDeclaration) {
                         fieldToken(node.name, node.resolve(), declaration = true, out)
                     }
                 }
             }
+        }
+
+        /**
+         * A name in an expression is a value, or the class a static member is read from: `ItemTags` in
+         * `ItemTags.PLANKS`. JavaParser resolves the first kind alone, and it throws on the second.
+         */
+        private fun valueOrClassToken(
+            node: Expression,
+            name: SimpleName,
+            solver: TypeSolver,
+            out: MutableList<SourceToken>,
+        ) {
+            val value = runCatching {
+                if (node is NameExpr) node.resolve() else (node as FieldAccessExpr).resolve()
+            }.getOrNull()
+            if (value != null) return fieldToken(name, value, declaration = false, out)
+            val type = JavaParserFactory.getContext(node, solver).solveType(node.toString(), null)
+            if (type.isSolved) classToken(name, internalOf(type.correspondingDeclaration), declaration = false, out)
+        }
+
+        /** The class an import names, on its last segment. A static import names the class before the member. */
+        private fun importToken(node: ImportDeclaration, solver: TypeSolver, out: MutableList<SourceToken>) {
+            // `import a.b.*` names a package, and `import static a.b.C.*` names the class C.
+            if (node.isAsterisk && !node.isStatic) return
+            val name = if (node.isStatic && !node.isAsterisk) node.name.qualifier.orElse(null) ?: return else node.name
+            val type = solver.tryToSolveType(name.asString())
+            if (type.isSolved) classToken(lastSegment(name), internalOf(type.correspondingDeclaration), declaration = false, out)
         }
 
         private fun methodToken(name: SimpleName, m: ResolvedMethodDeclaration, declaration: Boolean, out: MutableList<SourceToken>) {
@@ -157,8 +203,11 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
             )
         }
 
-        private fun classToken(name: SimpleName, internal: String, declaration: Boolean, out: MutableList<SourceToken>) {
-            val range = rangeOf(name) ?: return
+        private fun classToken(name: SimpleName, internal: String, declaration: Boolean, out: MutableList<SourceToken>) =
+            classToken(rangeOf(name), internal, declaration, out)
+
+        private fun classToken(range: IntArray?, internal: String, declaration: Boolean, out: MutableList<SourceToken>) {
+            if (range == null) return
             out += SourceToken(range[0], range[1], range[2], range[3], type = "class", className = internal, declaration = declaration)
         }
 
@@ -166,6 +215,12 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
         private fun rangeOf(name: SimpleName): IntArray? {
             val r = name.range.orElse(null) ?: return null
             return intArrayOf(r.begin.line, r.begin.column, r.end.line, r.end.column + 1)
+        }
+
+        /** The range of `Entity` in `net.minecraft.world.entity.Entity`: a [Name] covers all its segments. */
+        private fun lastSegment(name: Name): IntArray? {
+            val r = name.range.orElse(null) ?: return null
+            return intArrayOf(r.end.line, r.end.column + 1 - name.identifier.length, r.end.line, r.end.column + 1)
         }
 
         /** Qualified name (dots) + package name -> JVM internal name (slashes for packages, `$` for nesting). */

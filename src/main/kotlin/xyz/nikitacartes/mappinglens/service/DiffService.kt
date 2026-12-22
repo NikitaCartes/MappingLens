@@ -1,5 +1,9 @@
 package xyz.nikitacartes.mappinglens.service
 
+import com.github.javaparser.JavaParser
+import com.github.javaparser.ParserConfiguration
+import com.github.javaparser.ast.body.CallableDeclaration
+import com.github.javaparser.ast.body.TypeDeclaration
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.db.tables.*
 import xyz.nikitacartes.mappinglens.ingestion.GitSourceRepository
@@ -595,14 +599,11 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         contextLines: Int,
         ignoreWhitespace: Boolean = false,
     ): String {
-        val oldSlice = functionName?.let { extractFunctionSlice(oldSource, it) }
-        val newSlice = functionName?.let { extractFunctionSlice(newSource, it) }
-        if (functionName != null && oldSlice == null && newSlice == null) return ""
-
-        val oldLines = oldSlice?.lines ?: if (functionName == null) splitSourceLines(oldSource) else emptyList()
-        val newLines = newSlice?.lines ?: if (functionName == null) splitSourceLines(newSource) else emptyList()
-        val oldStartLine = oldSlice?.startLine ?: if (oldLines.isEmpty()) 0 else 1
-        val newStartLine = newSlice?.startLine ?: if (newLines.isEmpty()) 0 else 1
+        val slices = if (functionName == null) {
+            listOf(wholeFile(oldSource) to wholeFile(newSource))
+        } else {
+            pairedFunctionSlices(oldSource, newSource, functionName)
+        }
         // Primary engine is Myers O(ND): it yields the minimal (optimal) edit script in memory
         // proportional to the *edit distance*, so a big class with a handful of real changes stays
         // a handful of hunks. The old prefix/suffix + LCS path (buildLineDiff) allocates an O(n·m)
@@ -611,11 +612,16 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         // pathologically dissimilar files where Myers' distance blows the memory budget.
         // `ignoreWhitespace` is just a normalizing equality; the algorithm is otherwise identical.
         val norm: (String) -> String = if (ignoreWhitespace) ::normalizeWhitespace else { s -> s }
-        val diffLines = myersLineDiff(oldLines, newLines, oldStartLine, newStartLine, norm)
-            ?: buildLineDiff(oldLines, newLines, oldStartLine, newStartLine)
-        if (diffLines.none { it.kind != DiffLineKind.SAME }) return ""
+        val diffs = slices.map { (old, new) ->
+            myersLineDiff(old.lines, new.lines, old.startLine, new.startLine, norm)
+                ?: buildLineDiff(old.lines, new.lines, old.startLine, new.startLine)
+        }
+        return formatFilePatch(path, changeType, diffs, contextLines.coerceIn(0, 20))
+    }
 
-        return formatFilePatch(path, changeType, diffLines, contextLines.coerceIn(0, 20))
+    private fun wholeFile(source: String): SourceSlice {
+        val lines = splitSourceLines(source)
+        return SourceSlice(lines, if (lines.isEmpty()) 0 else 1)
     }
 
     private fun normalizeWhitespace(line: String): String = line.trim().replace(WS_RUN, " ")
@@ -708,33 +714,49 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         return if (normalized.endsWith('\n')) parts.dropLast(1) else parts
     }
 
-    private fun extractFunctionSlice(source: String, functionName: String): SourceSlice? {
-        val lines = splitSourceLines(source)
-        if (lines.isEmpty()) return null
-        val functionRegex = Regex("\\b${Regex.escape(functionName)}\\s*\\(")
-        val signatureLine = lines.indices.firstOrNull { idx ->
-            val trimmed = lines[idx].trimStart()
-            !trimmed.startsWith("//") && functionRegex.containsMatchIn(lines[idx])
-        } ?: return null
-
-        var start = signatureLine
-        while (start > 0 && lines[start - 1].trimStart().startsWith("@")) start--
-
-        var end = signatureLine
-        var balance = 0
-        var foundBody = false
-        for (idx in signatureLine until lines.size) {
-            val line = lines[idx]
-            val opens = line.count { it == '{' }
-            val closes = line.count { it == '}' }
-            if (opens > 0) foundBody = true
-            balance += opens
-            balance -= closes
-            end = idx
-            if (foundBody && balance <= 0) break
+    /**
+     * The declarations of [functionName] in the two sources, each paired with its counterpart. An
+     * overload pairs by signature. Those whose signature changed pair in the order they are declared
+     * in, so a new parameter reads as an edit and not as a removal plus an addition.
+     */
+    private fun pairedFunctionSlices(
+        oldSource: String,
+        newSource: String,
+        functionName: String,
+    ): List<Pair<SourceSlice, SourceSlice>> {
+        val old = functionSlices(oldSource, functionName)
+        val new = functionSlices(newSource, functionName)
+        val onlyOld = (old.keys - new.keys).map(old::getValue)
+        val onlyNew = (new.keys - old.keys).map(new::getValue)
+        val absent = SourceSlice(emptyList(), 0)
+        val same = (old.keys intersect new.keys).map { old.getValue(it) to new.getValue(it) }
+        val changed = List(maxOf(onlyOld.size, onlyNew.size)) {
+            (onlyOld.getOrNull(it) ?: absent) to (onlyNew.getOrNull(it) ?: absent)
         }
+        return (same + changed).sortedBy { (o, n) -> if (n.startLine > 0) n.startLine else o.startLine }
+    }
 
-        return SourceSlice(lines.subList(start, end + 1), start + 1)
+    /**
+     * Every declaration of [functionName] in [source], keyed by the class that declares it and its
+     * signature. The parser separates a declaration from a call of the same name, and it ends a
+     * method without a body at its semicolon.
+     */
+    private fun functionSlices(source: String, functionName: String): Map<String, SourceSlice> {
+        // A parse costs milliseconds per file, so a file that does not hold the name is not parsed.
+        if (functionName !in source) return emptyMap()
+        val unit = JavaParser(PARSER_CONFIG).parse(source).result.orElse(null) ?: return emptyMap()
+        val lines = splitSourceLines(source)
+        val seen = HashMap<String, Int>()
+        return unit.findAll(CallableDeclaration::class.java)
+            .filter { it.nameAsString == functionName && it.range.isPresent }
+            .associate { declaration ->
+                val owner = declaration.findAncestor(TypeDeclaration::class.java).map { it.nameAsString }.orElse("")
+                val signature = "$owner#${declaration.signature.asString()}"
+                // Two anonymous classes of one owner can declare the same signature.
+                val occurrence = seen.merge(signature, 1, Int::plus)
+                val range = declaration.range.get()
+                "$signature#$occurrence" to SourceSlice(lines.subList(range.begin.line - 1, range.end.line), range.begin.line)
+            }
     }
 
     private fun buildLineDiff(oldLines: List<String>, newLines: List<String>, oldStartLine: Int, newStartLine: Int): List<DiffLine> {
@@ -833,8 +855,9 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         return result
     }
 
-    private fun formatFilePatch(path: String, changeType: String, diffLines: List<DiffLine>, contextLines: Int): String {
-        val hunks = hunkRanges(diffLines, contextLines)
+    /** One patch of [path]. Each entry of [diffs] is a run of consecutive lines, so no hunk spans two. */
+    private fun formatFilePatch(path: String, changeType: String, diffs: List<List<DiffLine>>, contextLines: Int): String {
+        val hunks = diffs.flatMap { lines -> hunkRanges(lines, contextLines).map { formatHunk(lines, it) } }
         if (hunks.isEmpty()) return ""
         return buildString {
             append("diff --git a/").append(path).append(" b/").append(path).append('\n')
@@ -854,7 +877,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
                     append("+++ b/").append(path).append('\n')
                 }
             }
-            for (hunk in hunks) append(formatHunk(diffLines, hunk))
+            for (hunk in hunks) append(hunk)
         }.trimEnd()
     }
 
@@ -1268,5 +1291,11 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         // giving up and falling back — comfortably covers every realistic semantic diff.
         const val MYERS_TRACE_BUDGET_INTS = 16_000_000L
         val WS_RUN = Regex("\\s+")
+
+        // RAW accepts all the syntax the parser knows. The sources are decompiler output, so there is
+        // no language level to hold them to.
+        val PARSER_CONFIG: ParserConfiguration = ParserConfiguration()
+            .setLanguageLevel(ParserConfiguration.LanguageLevel.RAW)
+            .setAttributeComments(false)
     }
 }

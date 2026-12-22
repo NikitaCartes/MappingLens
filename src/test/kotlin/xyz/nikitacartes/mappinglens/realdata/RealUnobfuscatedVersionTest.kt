@@ -96,7 +96,7 @@ class RealUnobfuscatedVersionTest {
         routing {
             versionRoutes(versionService)
             translationRoutes(TranslationService(db, versionService))
-            diffRoutes(DiffService(db, config))
+            diffRoutes(DiffService(db, config), VersionService(db))
             bytecodeRoutes(BytecodeService(config, db))
         }
     }

@@ -3,13 +3,15 @@ import { List, Spin, Tag, Typography } from "antd";
 import { fetchReferences } from "../api";
 import { messageOf } from "../util";
 import type { ReferenceGroup, ReferenceItem } from "../types";
-import type { ReferencesTab } from "../tabs";
+import type { ViewTab } from "../tabs";
+import { targetKey, targetTitle } from "../tokens";
 import { useOpenClass } from "../openClass";
 
 const KIND_COLOR: Record<string, string> = { class: "blue", method: "green", field: "gold" };
 
-export function ReferencesView({ tab }: { tab: ReferencesTab }) {
+export function ReferencesView({ tab }: { tab: ViewTab }) {
   const openClass = useOpenClass();
+  const query = targetKey(tab.target);
   const [data, setData] = useState<ReferenceGroup | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -18,7 +20,7 @@ export function ReferencesView({ tab }: { tab: ReferencesTab }) {
     const controller = new AbortController();
     setLoading(true);
     setError(undefined);
-    fetchReferences(tab.version, tab.query, tab.namespace, controller.signal)
+    fetchReferences(tab.version, query, tab.namespace, controller.signal)
       .then((r) => {
         setData(r);
         setLoading(false);
@@ -29,10 +31,21 @@ export function ReferencesView({ tab }: { tab: ReferencesTab }) {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [tab.version, tab.query, tab.namespace]);
+  }, [tab.version, query, tab.namespace]);
 
-  const open = (item: ReferenceItem) =>
-    openClass({ names: { [tab.namespace]: item.owner }, version: tab.version, namespace: tab.namespace });
+  // Opens at the first use inside the method that holds the reference.
+  const open = (item: ReferenceItem) => {
+    const member =
+      item.kind !== "class" && item.member
+        ? { type: item.kind as "method" | "field", name: item.member, descriptor: item.descriptor ?? "" }
+        : undefined;
+    openClass({
+      names: { [tab.namespace]: item.owner },
+      version: tab.version,
+      namespace: tab.namespace,
+      reveal: { targets: { [tab.namespace]: { className: item.owner, member } }, use: tab.target },
+    });
+  };
 
   if (error) return <p className="hint error codeview-message">{error}</p>;
 
@@ -41,7 +54,7 @@ export function ReferencesView({ tab }: { tab: ReferencesTab }) {
       <div style={{ padding: "0.5rem 1rem", overflow: "auto", height: "100%" }}>
         <Typography.Text type="secondary">
           {data ? `${data.references.length} reference${data.references.length === 1 ? "" : "s"} to ` : "References to "}
-          <code>{tab.title}</code>
+          <code>{targetTitle(tab.target)}</code>
         </Typography.Text>
         <List
           size="small"
@@ -67,8 +80,4 @@ export function ReferencesView({ tab }: { tab: ReferencesTab }) {
       </div>
     </Spin>
   );
-}
-
-export function referencesTabLabel(tab: ReferencesTab): string {
-  return `↗ ${tab.title.split("/").pop() ?? tab.title}`;
 }

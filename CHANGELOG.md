@@ -3,6 +3,58 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [13.6]
+
+This version reads the index files of the previous version, so no reindex is needed. The next `index`
+run compares the declaration and reference rows with their jars once. The run rebuilds only the rows
+that an older yarn build left behind.
+
+### Added
+- The explorer keeps its state in the address: the version, the search, the open tab with its line,
+  the compared pair and the resource. A copied link opens the same view, and a refresh keeps the tabs.
+- The source view opens the declaration of a symbol with F12 or Ctrl+Click. A member in the search
+  results or in the references opens at its line.
+- The explorer shows `/history` and `/validate` in tabs of their own. The context menu of the source
+  view opens both. The resource explorer lists the versions in which the selected file changed.
+- `GET /health` answers JSON with `status`, `versions`, `latestRelease` and `indexedAt`. The answer is
+  `503 unhealthy` when the index is not readable.
+- The API image has a `HEALTHCHECK`, and the entrypoint starts `serve` again after a crash.
+- `/tokens` resolves the names in imports and annotations and the class before a static member.
+- GitHub Actions runs the tests and the frontend build. A synthetic store of three small versions
+  runs the pipeline from the jars to the HTTP answers without Minecraft data.
+
+### Changed
+- `/search`, `/diff`, `/diff/files` and `/diff/patch` answer `404 version_not_found` for an unknown
+  version. Before, the answer was `200` with an empty result.
+- `/diff/files` and `/diff/patch` answer `422 namespace_unavailable` when one version lacks the
+  namespace. Before, every file of the other version read as added or removed.
+- `GET` answers under `/api/v1` are cached for an hour instead of a month. An index run changes them,
+  and a browser kept the old answer. `/resources/file` keeps the month.
+- The rate limit counts each client address on its own. A proxy names the client in `X-Real-IP`, which
+  the server reads from a private address alone.
+- `index` exits with code 1 when a version failed. The container then tries that version again in the
+  next cycle.
+
+### Fixed
+- A version id that starts with `-` no longer reaches `git` as an option in the source and diff
+  endpoints. `--output=<path>` could write a file on the server.
+- A new yarn build of an indexed version replaces its rows in `mappinglens-decl.db` and
+  `mappinglens-refs.db`. Before, `/exists`, `/hierarchy`, `/references` and `/validate` kept the names
+  of the old build.
+- `/search` finds `Entity#tick` among hundreds of methods of that name, accepts a dotted name of a
+  class or a nested class, and neither repeats nor drops a row between pages.
+- `function` on the patch endpoints selects the declaration of the method. Before, a call of that name
+  selected its hunk as well.
+- `index` adds the columns that an index of an older schema lacks. Before, the run stopped at the
+  first insert.
+- `index-resources` builds the new index beside the old one and replaces it at the end. A failed build
+  leaves the old index in place.
+- `serve` releases the memory of the JavaParser symbol solvers after every 200 resolved classes.
+- The explorer copies text on a page served over plain HTTP, shows all supertypes in the hierarchy,
+  and folds and validates JSON files.
+- The resource explorer opens a search hit in a version that has the file, reports a failed request,
+  and stops the spinner of a cleared search.
+
 ## [13.5]
 
 ### Fixed

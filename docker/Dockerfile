@@ -62,6 +62,10 @@ ENV MAPPINGLENS_DB_PATH=/data/index/mappinglens.db \
     SERVE_JAVA_OPTS=
 
 EXPOSE 8080
+# The first index build of an empty volume takes hours, and serve starts after it. The container
+# counts as healthy until then.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s \
+    CMD test ! -f /tmp/serve.started || curl -fsS -o /dev/null "http://localhost:${PORT}/health"
 # GitCraft resolves config.json and its temporary files against the working directory.
 WORKDIR /opt/gitcraft
 ENTRYPOINT ["/opt/entrypoint.sh"]

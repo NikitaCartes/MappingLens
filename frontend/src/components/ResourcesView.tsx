@@ -3,6 +3,7 @@ import { DiffEditor, Editor } from "@monaco-editor/react";
 import { Input, Segmented, Select, Spin, Splitter } from "antd";
 import {
   fetchResourceDiff,
+  fetchResourceHistory,
   fetchResourceText,
   fetchResourceTree,
   fetchResourceVersions,
@@ -12,9 +13,11 @@ import {
 import type {
   ResourceChange,
   ResourceEntry,
+  ResourceHistoryEntry,
   ResourceHit,
   ResourceVersion,
 } from "../types";
+import { readLink, updateLink } from "../link";
 import { messageOf } from "../util";
 
 const BRANCHES = ["assets", "diff", "registries", "atlas"];
@@ -37,6 +40,8 @@ function languageOf(path: string): string {
 
 const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
 
+const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+
 /** `assets/minecraft/lang` -> ["", "assets", "assets/minecraft", "assets/minecraft/lang"]. */
 function crumbs(dir: string): string[] {
   const parts = dir.split("/").filter(Boolean);
@@ -47,24 +52,32 @@ export function ResourcesView() {
   const [versions, setVersions] = useState<ResourceVersion[] | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
 
-  const [branch, setBranch] = useState("assets");
-  const [version, setVersion] = useState<string | undefined>(undefined);
-  const [compare, setCompare] = useState<string | undefined>(undefined);
-  const [panel, setPanel] = useState<"browse" | "changes" | "search">("browse");
+  const [link] = useState(readLink);
+  const [branch, setBranch] = useState(link.get("branch") ?? "assets");
+  const [version, setVersion] = useState<string | undefined>(link.get("at") ?? undefined);
+  const [compare, setCompare] = useState<string | undefined>(link.get("against") ?? undefined);
+  const [panel, setPanel] = useState<"browse" | "changes" | "search">(
+    (["changes", "search"] as const).find((p) => p === link.get("panel")) ?? "browse",
+  );
 
-  const [dir, setDir] = useState("");
+  const [dir, setDir] = useState(link.get("dir") ?? parentOf(link.get("path") ?? ""));
   const [entries, setEntries] = useState<ResourceEntry[]>([]);
   const [treeError, setTreeError] = useState<string | undefined>(undefined);
 
   const [changes, setChanges] = useState<ResourceChange[] | null>(null);
   const [changesLoading, setChangesLoading] = useState(false);
+  const [changesError, setChangesError] = useState<string | undefined>(undefined);
 
-  const [query, setQuery] = useState("");
-  const [searchType, setSearchType] = useState<"content" | "translation">("content");
+  const [query, setQuery] = useState(link.get("find") ?? "");
+  const [searchType, setSearchType] = useState<"content" | "translation">(
+    link.get("findIn") === "translation" ? "translation" : "content",
+  );
   const [hits, setHits] = useState<ResourceHit[] | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | undefined>(undefined);
 
-  const [selected, setSelected] = useState<string | undefined>(undefined);
+  const [selected, setSelected] = useState<string | undefined>(link.get("path") ?? undefined);
+  const [history, setHistory] = useState<ResourceHistoryEntry[]>([]);
   const [text, setText] = useState<string | null>(null);
   const [textBefore, setTextBefore] = useState<string | null>(null);
   const [textLoading, setTextLoading] = useState(false);
@@ -81,6 +94,47 @@ export function ResourcesView() {
       });
     return () => controller.abort();
   }, []);
+
+  // Keep the address on what is shown.
+  useEffect(() => {
+    const params = {
+      branch: branch === "assets" ? undefined : branch,
+      at: version,
+      against: compare,
+      panel: panel === "browse" ? undefined : panel,
+      dir: dir === parentOf(selected ?? "") ? undefined : dir,
+      path: selected,
+      find: panel === "search" ? query.trim() : undefined,
+      findIn: panel === "search" && searchType === "translation" ? searchType : undefined,
+    };
+    updateLink(params);
+    return () => updateLink(Object.fromEntries(Object.keys(params).map((key) => [key, undefined])));
+  }, [branch, version, compare, panel, dir, selected, query, searchType]);
+
+  // The versions the selected file changed in.
+  useEffect(() => {
+    setHistory([]);
+    if (!selected) return;
+    const controller = new AbortController();
+    fetchResourceHistory(branch, selected, controller.signal)
+      .then((r) => setHistory(r.entries.reverse()))
+      .catch(() => {
+        // The file still opens. Only the list of its versions is missing.
+      });
+    return () => controller.abort();
+  }, [branch, selected]);
+
+  /** The index of a display name, which is how the answers spell a range. The list is newest first. */
+  const indexOfName = (name: string) => (versions ?? []).findIndex((v) => v.name === name);
+
+  /** Moves to the newest version of a range, unless the current version is inside it already. */
+  const showRange = (range: { fromVersion: string; toVersion: string }) => {
+    const newest = indexOfName(range.toVersion);
+    const current = (versions ?? []).findIndex((v) => v.mcmetaId === version);
+    if (newest >= 0 && (current < newest || current > indexOfName(range.fromVersion))) {
+      setVersion(versions![newest].mcmetaId);
+    }
+  };
 
   const options = useMemo(
     () =>
@@ -111,6 +165,7 @@ export function ResourcesView() {
     if (!version || !compare || panel !== "changes") return;
     const controller = new AbortController();
     setChangesLoading(true);
+    setChangesError(undefined);
     fetchResourceDiff(compare, version, branch, dir, controller.signal)
       .then((r) => {
         setChanges(r.changes);
@@ -118,7 +173,7 @@ export function ResourcesView() {
       })
       .catch((err: unknown) => {
         if (isAbort(err)) return;
-        setChanges([]);
+        setChangesError(messageOf(err));
         setChangesLoading(false);
       });
     return () => controller.abort();
@@ -126,7 +181,13 @@ export function ResourcesView() {
 
   useEffect(() => {
     const q = query.trim();
-    if (!q || panel !== "search") return;
+    setSearchError(undefined);
+    if (!q || panel !== "search") {
+      // The request this effect started was aborted, so nothing else ends its spinner.
+      setSearchLoading(false);
+      if (!q) setHits(null);
+      return;
+    }
     const controller = new AbortController();
     setSearchLoading(true);
     const id = window.setTimeout(() => {
@@ -137,7 +198,7 @@ export function ResourcesView() {
         })
         .catch((err: unknown) => {
           if (isAbort(err)) return;
-          setHits([]);
+          setSearchError(messageOf(err));
           setSearchLoading(false);
         });
     }, 250);
@@ -190,6 +251,7 @@ export function ResourcesView() {
   const list = (() => {
     if (panel === "search") {
       if (searchLoading) return <Spin />;
+      if (searchError) return <p className="hint error">{searchError}</p>;
       if (!hits) return <p className="hint">Type to search the file contents or the translations.</p>;
       if (hits.length === 0) return <p className="hint">No match.</p>;
       return (
@@ -201,7 +263,8 @@ export function ResourcesView() {
               onClick={() => {
                 setBranch(hit.branch);
                 setSelected(hit.path);
-                setDir(hit.path.slice(0, Math.max(0, hit.path.lastIndexOf("/"))));
+                setDir(parentOf(hit.path));
+                showRange(hit);
               }}
             >
               {hit.key && <span className="resource-key">{hit.key}</span>}
@@ -220,6 +283,7 @@ export function ResourcesView() {
     if (panel === "changes") {
       if (!compare) return <p className="hint">Pick a version to compare against.</p>;
       if (changesLoading) return <Spin />;
+      if (changesError) return <p className="hint error">{changesError}</p>;
       if (!changes || changes.length === 0) return <p className="hint">Nothing changed under this path.</p>;
       return (
         <ul className="resource-list">
@@ -240,7 +304,7 @@ export function ResourcesView() {
     return (
       <ul className="resource-list">
         {dir && (
-          <li className="resource-dir" onClick={() => setDir(dir.slice(0, Math.max(0, dir.lastIndexOf("/"))))}>
+          <li className="resource-dir" onClick={() => setDir(parentOf(dir))}>
             ..
           </li>
         )}
@@ -400,7 +464,26 @@ export function ResourcesView() {
           </Splitter.Panel>
           <Splitter.Panel>
             <div className="resource-viewer">
-              {selected && <div className="resource-title">{selected}</div>}
+              {selected && (
+                <div className="resource-title">
+                  <span className="resource-path">{selected}</span>
+                  {history.length > 0 && (
+                    <Select
+                      size="small"
+                      style={{ minWidth: 260 }}
+                      placeholder={`History: ${history.length} version${history.length === 1 ? "" : "s"} of this file`}
+                      value={null}
+                      options={history.map((entry, i) => ({
+                        value: i,
+                        label: `${entry.fromVersion} … ${entry.toVersion} (${entry.size} B)`,
+                      }))}
+                      onChange={(i: number | null) => {
+                        if (i !== null) showRange(history[i]);
+                      }}
+                    />
+                  )}
+                </div>
+              )}
               <div className="resource-content">{viewer}</div>
             </div>
           </Splitter.Panel>

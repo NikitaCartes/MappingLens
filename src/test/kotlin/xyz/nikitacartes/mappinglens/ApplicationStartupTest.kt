@@ -40,25 +40,19 @@ class ApplicationStartupTest {
         val response = client.get("/health")
 
         assertEquals(HttpStatusCode.OK, response.status)
-        assertEquals("ok", response.bodyAsText())
+        assertTrue("\"status\": \"ok\"" in response.bodyAsText())
     }
 
     @Test
-    fun `successful api responses cache for a month, errors and meta do not`(@TempDir tmp: Path) = testApplication {
+    fun `successful api responses cache for an hour, errors and meta do not`(@TempDir tmp: Path) = testApplication {
         val dbPath = tmp.resolve("mappinglens.db").toString()
         DatabaseFactory.init(dbPath)
         application { module(testConfig(tmp, dbPath), includeDocs = false) }
 
-        // 200 on an /api/v1 route -> one-month immutable cache.
+        // An indexer run changes the answer, so nothing here is immutable.
         val ok = client.get("/api/v1/search?q=Block")
         assertEquals(HttpStatusCode.OK, ok.status)
-        val cache = ok.headers[HttpHeaders.CacheControl]
-        assertTrue(cache?.contains("max-age=2592000") == true, "expected month-long cache, got: $cache")
-
-        // The version catalog changes on every indexer run, so it gets a minute instead of a month.
-        val catalog = client.get("/api/v1/versions")
-        assertEquals(HttpStatusCode.OK, catalog.status)
-        assertEquals("public, max-age=3600", catalog.headers[HttpHeaders.CacheControl])
+        assertEquals("public, max-age=3600", ok.headers[HttpHeaders.CacheControl])
 
         // 404 must not be frozen (a class/version may be indexed later).
         val notFound = client.get("/api/v1/versions/9.9.9")

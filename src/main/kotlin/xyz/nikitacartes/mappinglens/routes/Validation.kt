@@ -1,6 +1,7 @@
 package xyz.nikitacartes.mappinglens.routes
 
 import xyz.nikitacartes.mappinglens.model.ApiError
+import xyz.nikitacartes.mappinglens.service.VersionService
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Parameters
 import io.ktor.server.application.ApplicationCall
@@ -57,6 +58,13 @@ internal suspend fun ApplicationCall.versionPair(): Pair<String, String>? {
     if (from != null && to != null) return from to to
     respond(HttpStatusCode.BadRequest, ApiError("invalid_query", "Missing 'from' or 'to'", 400))
     return null
+}
+
+/** False after answering 404: one of [versionIds] is not indexed. */
+internal suspend fun ApplicationCall.versionsKnown(service: VersionService, vararg versionIds: String): Boolean {
+    val unknown = service.firstUnknown(*versionIds) ?: return true
+    respond(HttpStatusCode.NotFound, ApiError("version_not_found", "Version $unknown not found", 404))
+    return false
 }
 
 /** Accept dot-separated FQNs (`net.minecraft.Foo`) alongside slash-separated internal names. */

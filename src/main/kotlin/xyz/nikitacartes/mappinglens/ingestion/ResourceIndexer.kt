@@ -74,6 +74,7 @@ class ResourceIndexer(
             conn.createStatement().use { it.execute("ANALYZE;") }
             conn.commit()
         }
+        ResourceIndex.publish(databasePath)
         log.info("Resource index complete at {}", ResourceIndex.path(databasePath))
     }
 

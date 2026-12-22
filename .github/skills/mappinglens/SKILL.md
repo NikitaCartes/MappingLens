@@ -87,7 +87,7 @@ All paths take the `/api/v1` prefix unless noted.
   and `/diff/references` for the `@At(target = ...)` half.
 - **Resources**: `/resources/versions`, `/tree`, `/file`, `/diff`, `/history`, `/search`.
 - **Meta**: `/versions`, `/versions/{version}` (single-version counts for a deployment probe), and
-  `GET /health` (liveness probe only: plain `ok`, no DB, not rate-limited), `/openapi.yaml`,
+  `GET /health` (indexed versions, latest release, last index run; not rate-limited), `/openapi.yaml`,
   `/openapi.json`, `/docs`. Probe features via `/resources/versions`
   (`404 resources_disabled` when disabled).
 
@@ -97,12 +97,11 @@ is accepted as well, so `/api/v1/resources/versions` is the list to check first.
 
 ## Rate limits and caching
 
-`/api/v1` is rate-limited to 200 requests per 60 seconds; exceeding it returns `429`.
+`/api/v1` is rate-limited to 200 requests per 60 seconds for each client; exceeding it returns `429`.
 
-Successful `/api/v1` responses are served with `Cache-Control: public, max-age=2592000, immutable`,
-so reuse results across a session rather than refetching. `/api/v1/versions` is the exception at
-`max-age=3600`, because an indexer run adds versions and changes the counts and flags of the ones
-already listed.
+Successful `GET` responses are served with `Cache-Control: public, max-age=3600`, so reuse results
+across a session rather than refetching. An indexer run adds versions and changes the names of a
+version whose yarn build is new. `/resources/file` is the exception at a month.
 
 ## Response Handling
 
@@ -110,8 +109,8 @@ already listed.
 - `400`: check parameter names, enum values and URL encoding.
 - `404`: the version, class, mapping entry, source or bytecode may not be indexed. Try search first,
   or report that there is no indexed match.
-- `422` (compare): the requested `from`/`to` namespace is unavailable for that version. Check
-  `GET /api/v1/versions`.
+- `422` (`/compare`, `/diff/files`, `/diff/patch`): the requested namespace is unavailable for one of
+  the versions. Check `GET /api/v1/versions`.
 - Empty results: an empty array can mean the query was not resolvable rather than that the answer is
   empty. `/references` marks that with `resolved: false` and `/exists` with `candidates[]`. Check
   those before reporting a negative, then broaden with `namespace=all`, `type=all`, or by dropping

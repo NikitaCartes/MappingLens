@@ -3,7 +3,7 @@ import { Empty, Spin, Tree, Typography } from "antd";
 import type { DataNode } from "antd/es/tree";
 import { fetchHierarchy } from "../api";
 import type { HierarchyResponse } from "../types";
-import type { HierarchyTab } from "../tabs";
+import type { ViewTab } from "../tabs";
 import { useOpenClass } from "../openClass";
 import { messageOf, simpleClassName } from "../util";
 
@@ -44,8 +44,9 @@ function buildTree(
   return [make(root, root, new Set())];
 }
 
-export function InheritanceView({ tab }: { tab: HierarchyTab }) {
+export function InheritanceView({ tab }: { tab: ViewTab }) {
   const openClass = useOpenClass();
+  const { className } = tab.target;
   const [data, setData] = useState<HierarchyResponse | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -54,7 +55,7 @@ export function InheritanceView({ tab }: { tab: HierarchyTab }) {
     const controller = new AbortController();
     setLoading(true);
     setError(undefined);
-    fetchHierarchy(tab.version, tab.className, tab.namespace, controller.signal)
+    fetchHierarchy(tab.version, className, tab.namespace, controller.signal)
       .then((r) => {
         setData(r);
         setLoading(false);
@@ -65,7 +66,7 @@ export function InheritanceView({ tab }: { tab: HierarchyTab }) {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [tab.version, tab.className, tab.namespace]);
+  }, [tab.version, className, tab.namespace]);
 
   const { supertypes, subtypes } = useMemo(() => {
     if (!data) return { supertypes: [] as ClsNode[], subtypes: [] as ClsNode[] };
@@ -99,7 +100,8 @@ export function InheritanceView({ tab }: { tab: HierarchyTab }) {
     <Spin spinning={loading} classNames={{ root: "codeview-spin" }}>
       <div style={{ padding: "0.75rem 1rem", overflow: "auto", height: "100%" }}>
         <Typography.Text type="secondary">Supertypes</Typography.Text>
-        <Tree treeData={supertypes} defaultExpandAll selectable onSelect={open} blockNode />
+        {/* defaultExpandAll reads the nodes of the first render, so the tree waits for them. */}
+        {data && <Tree treeData={supertypes} defaultExpandAll selectable onSelect={open} blockNode />}
         <Typography.Text type="secondary" style={{ display: "block", marginTop: "1rem" }}>
           Subtypes
         </Typography.Text>
@@ -111,8 +113,4 @@ export function InheritanceView({ tab }: { tab: HierarchyTab }) {
       </div>
     </Spin>
   );
-}
-
-export function hierarchyTabLabel(tab: HierarchyTab): string {
-  return `⇕ ${simpleClassName(tab.className)}`;
 }

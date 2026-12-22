@@ -27,6 +27,16 @@ data class VersionInfo(
 )
 
 @Serializable
+data class HealthResponse(
+    val status: String,
+    /** Indexed versions, variants included. */
+    val versions: Long,
+    val latestRelease: String? = null,
+    /** When the indexer last wrote a version, or null while the index is empty. */
+    val indexedAt: String? = null,
+)
+
+@Serializable
 data class VersionListResponse(val versions: List<VersionInfo>)
 
 @Serializable

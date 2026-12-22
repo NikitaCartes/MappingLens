@@ -1,25 +1,26 @@
 import { useEffect, useRef, useState } from "react";
 import { Editor } from "@monaco-editor/react";
-import type { editor as MonacoEditor } from "monaco-editor";
+import { KeyCode, type IPosition, type editor as MonacoEditor } from "monaco-editor";
 import { App, Button, Segmented, Spin } from "antd";
-import type { CodeTab } from "../tabs";
+import type { CodeTab, Reveal, ViewKind } from "../tabs";
 import { nameIn } from "../tabs";
 import type { BlameResponse, ClassNames, SourceNamespace, VersionInfo } from "../types";
-import { fetchBlame, fetchBytecode, fetchSource, fetchTokens, fetchVersions } from "../api";
+import { fetchBlame, fetchBytecode, fetchSource, fetchTokens, fetchVersions, search } from "../api";
 import { messageOf, simpleClassName } from "../util";
-import { useOpenClass, useOpenHierarchy, useOpenReferences } from "../openClass";
+import { updateLink } from "../link";
+import { useOpenClass, useOpenView } from "../openClass";
 import type { SourceToken } from "../types";
-import { atEntry, awEntry, findTokenAtPosition, mixinEntry, referenceQuery, tokenTarget, type Target } from "../tokens";
-import { Copyable } from "./Copyable";
+import { atEntry, awEntry, findTokenAtPosition, mixinEntry, revealToken, targetTitle, tokenTarget, type Target } from "../tokens";
+import { Copyable, copyToClipboard } from "./Copyable";
 
 /** Live view state read by Monaco context-menu actions (registered once, but must see current values). */
 interface EditorContext {
-  version: string;
+  active: boolean;
   className: string | null;
-  namespace: SourceNamespace;
-  openHierarchy: (req: { className: string; version: string; namespace: SourceNamespace }) => void;
-  openReferences: (req: { query: string; title: string; version: string; namespace: SourceNamespace }) => void;
-  copy: (text: string, label: string) => void;
+  tokens: SourceToken[] | null;
+  openDefinition: (target: Target | null) => void;
+  openView: (kind: ViewKind, target: Target) => void;
+  copy: (text: string, label: string, target: Target) => void;
 }
 
 type Mode = "source" | "bytecode";
@@ -45,9 +46,15 @@ const EDITOR_OPTIONS = {
   automaticLayout: true,
 } as const;
 
-export function CodeView({ tab }: { tab: CodeTab }) {
-  const [mode, setMode] = useState<Mode>("source");
-  const [namespace, setNamespace] = useState<SourceNamespace>(tab.namespace);
+interface Props {
+  tab: CodeTab;
+  active: boolean;
+  onChange: (key: string, patch: Partial<CodeTab>) => void;
+}
+
+export function CodeView({ tab, active, onChange }: Props) {
+  const mode: Mode = tab.bytecode ? "bytecode" : "source";
+  const { namespace } = tab;
   const [content, setContent] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -59,42 +66,83 @@ export function CodeView({ tab }: { tab: CodeTab }) {
   const [versions, setVersions] = useState<VersionInfo[] | null>(null);
 
   const openClass = useOpenClass();
-  const openHierarchy = useOpenHierarchy();
-  const openReferences = useOpenReferences();
+  const openView = useOpenView();
   const { message } = App.useApp();
-
-  // Reset the namespace when a different class is shown in this slot.
-  useEffect(() => setNamespace(tab.namespace), [tab.key, tab.namespace]);
 
   const className = nameIn(tab.names, namespace);
 
-  const copy = (text: string, label: string) => {
-    navigator.clipboard.writeText(text).then(
-      () => message.success(`Copied ${label}`),
-      () => message.error("Clipboard write failed"),
+  // A tab opened from a link, a reference or a token knows its class in one namespace. The other
+  // name is what the namespace switch needs.
+  useEffect(() => {
+    const known = tab.names[namespace];
+    if (!known || (tab.names.yarn && tab.names.mojmap)) return;
+    const controller = new AbortController();
+    search({ q: known, version: tab.version, type: "class", namespace, exact: true }, controller.signal)
+      .then((r) => {
+        const entry = r.results.find((e) => e[namespace] === known);
+        if (!entry) return;
+        const { yarn, mojmap, intermediary, obfuscated } = entry;
+        onChange(tab.key, { names: { yarn, mojmap, intermediary, obfuscated } });
+      })
+      .catch(() => {
+        // The tab keeps the one name it has.
+      });
+    return () => controller.abort();
+    // Asked once for each tab: a version without yarn has no second name to wait for.
+  }, [tab.key]);
+
+  const copy = async (text: string, label: string, target: Target) => {
+    if (await copyToClipboard(text)) message.success(`Copied ${label} for ${targetTitle(target)}`);
+    else message.error("Clipboard write failed");
+  };
+
+  // The class that declares the target opens at the declaration. A class of the JDK or of a library
+  // has no source here, which the request for it tells before a tab opens.
+  const openDefinition = (target: Target | null) => {
+    if (!target) {
+      message.info(tokens ? "No resolved symbol under the cursor" : "The symbols of this class are still loading");
+      return;
+    }
+    const outer = target.className.split("$")[0];
+    fetchSource(tab.version, outer, namespace).then(
+      () =>
+        openClass({
+          names: { [namespace]: outer },
+          version: tab.version,
+          namespace,
+          reveal: { targets: { [namespace]: target } },
+        }),
+      () => message.info(`No source for ${target.className}`),
     );
   };
 
-  // Monaco actions are registered once on mount; keep the current view state in a ref they can read.
-  const ctxRef = useRef<EditorContext>({ version: tab.version, className, namespace, openHierarchy, openReferences, copy });
-  ctxRef.current = { version: tab.version, className, namespace, openHierarchy, openReferences, copy };
-
-  // Resolved tokens for the shown source, used to make context actions member-precise. Best-effort:
-  // if they haven't loaded (or failed, or bytecode view), actions fall back to the whole class.
-  const tokensRef = useRef<SourceToken[]>([]);
+  // Resolved tokens for the shown source, in the order of the text, or null until they load. They
+  // make the context actions member-precise. Best-effort: without them the actions take the class.
+  const [tokens, setTokens] = useState<SourceToken[] | null>(null);
   useEffect(() => {
-    tokensRef.current = [];
+    setTokens(null);
     if (mode !== "source" || !className) return;
     const controller = new AbortController();
     fetchTokens(tab.version, className, namespace, controller.signal)
-      .then((r) => {
-        tokensRef.current = r.tokens;
-      })
-      .catch(() => {
-        // Tokens are optional; the actions degrade to class scope.
+      .then((r) => setTokens(r.tokens.sort((a, b) => a.startLine - b.startLine || a.startColumn - b.startColumn)))
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setTokens([]);
       });
     return () => controller.abort();
   }, [tab.version, className, namespace, mode]);
+
+  // Monaco actions are registered once on mount; keep the current view state in a ref they can read.
+  const ctx: EditorContext = {
+    active,
+    className,
+    tokens,
+    openDefinition,
+    openView: (kind, target) => openView({ kind, target, version: tab.version, namespace }),
+    copy: (text, label, target) => void copy(text, label, target),
+  };
+  const ctxRef = useRef(ctx);
+  ctxRef.current = ctx;
 
   useEffect(() => {
     if (!className) {
@@ -123,6 +171,29 @@ export function CodeView({ tab }: { tab: CodeTab }) {
       });
     return () => controller.abort();
   }, [tab.version, className, namespace, mode]);
+
+  // Move the cursor to what the tab was opened for, once for each request.
+  const revealed = useRef<Reveal | undefined>(undefined);
+  useEffect(() => {
+    const reveal = tab.reveal;
+    if (!codeEditor || !reveal || revealed.current === reveal || loading || mode !== "source") return;
+    const target = reveal.targets?.[namespace];
+    const token = target && tokens ? revealToken(tokens, target, reveal.use) : undefined;
+    const line = reveal.line ?? token?.startLine;
+    if (!line) return;
+    revealed.current = reveal;
+    codeEditor.setPosition({ lineNumber: line, column: token?.startColumn ?? 1 });
+    codeEditor.revealLineInCenter(line);
+    codeEditor.focus();
+  }, [codeEditor, tab.reveal, namespace, mode, tokens, loading]);
+
+  // The line belongs to the active tab, so a tab that comes to the front writes its own.
+  useEffect(() => {
+    if (!active || !codeEditor) return;
+    const line = codeEditor.getPosition()?.lineNumber ?? 1;
+    if (line > 1) updateLink({ line });
+    return () => updateLink({ line: undefined });
+  }, [active, codeEditor]);
 
   // --- blame: which version last changed each line ---
 
@@ -202,10 +273,11 @@ export function CodeView({ tab }: { tab: CodeTab }) {
           <span className="codeview-version">{tab.version}</span>
         </div>
         <div className="codeview-controls">
+          {mode === "source" && !tokens && !error && <span className="codeview-version">resolving symbols…</span>}
           <Segmented
             size="small"
             value={namespace}
-            onChange={(val) => setNamespace(val as SourceNamespace)}
+            onChange={(val) => onChange(tab.key, { namespace: val as SourceNamespace })}
             options={[
               { label: "Yarn", value: "yarn", disabled: !hasYarn },
               { label: "Mojmap", value: "mojmap", disabled: !hasMojmap },
@@ -214,7 +286,7 @@ export function CodeView({ tab }: { tab: CodeTab }) {
           <Segmented
             size="small"
             value={mode}
-            onChange={(val) => setMode(val as Mode)}
+            onChange={(val) => onChange(tab.key, { bytecode: val === "bytecode" })}
             options={[
               { label: "Source", value: "source" },
               { label: "Bytecode", value: "bytecode" },
@@ -248,25 +320,40 @@ export function CodeView({ tab }: { tab: CodeTab }) {
               options={EDITOR_OPTIONS}
               onMount={(editor) => {
                 setCodeEditor(editor);
+                const symbolAt = (pos: IPosition | null): Target | null => {
+                  const tok = pos ? findTokenAtPosition(pos, ctxRef.current.tokens ?? []) : null;
+                  return tok && tokenTarget(tok);
+                };
                 // The class/member under the cursor, or the whole class when no token is resolved there.
                 const targetAt = (): Target | null => {
-                  const c = ctxRef.current;
-                  const pos = editor.getPosition();
-                  const tok = pos ? findTokenAtPosition(pos, tokensRef.current) : null;
-                  if (tok) return tokenTarget(tok);
-                  return c.className ? { className: c.className } : null;
+                  const { className } = ctxRef.current;
+                  return symbolAt(editor.getPosition()) ?? (className ? { className } : null);
                 };
+                editor.onDidChangeCursorPosition((e) => {
+                  const line = e.position.lineNumber;
+                  if (ctxRef.current.active) updateLink({ line: line > 1 ? line : undefined });
+                });
+                editor.onMouseDown((e) => {
+                  if ((e.event.ctrlKey || e.event.metaKey) && e.event.leftButton && e.target.position) {
+                    ctxRef.current.openDefinition(symbolAt(e.target.position));
+                  }
+                });
+                editor.addAction({
+                  id: "go_to_definition",
+                  label: "Go to Definition (Ctrl+Click)",
+                  keybindings: [KeyCode.F12],
+                  contextMenuGroupId: "navigation",
+                  contextMenuOrder: 0,
+                  run: () => ctxRef.current.openDefinition(symbolAt(editor.getPosition())),
+                });
                 editor.addAction({
                   id: "find_all_references",
                   label: "Find All References",
                   contextMenuGroupId: "navigation",
                   contextMenuOrder: 1,
                   run: () => {
-                    const c = ctxRef.current;
                     const t = targetAt();
-                    if (!t) return;
-                    const { query, title } = referenceQuery(t);
-                    c.openReferences({ query, title, version: c.version, namespace: c.namespace });
+                    if (t) ctxRef.current.openView("references", t);
                   },
                 });
                 editor.addAction({
@@ -275,9 +362,28 @@ export function CodeView({ tab }: { tab: CodeTab }) {
                   contextMenuGroupId: "navigation",
                   contextMenuOrder: 2,
                   run: () => {
-                    const c = ctxRef.current;
                     const t = targetAt();
-                    if (t) c.openHierarchy({ className: t.className, version: c.version, namespace: c.namespace });
+                    if (t) ctxRef.current.openView("hierarchy", { className: t.className });
+                  },
+                });
+                editor.addAction({
+                  id: "view_history",
+                  label: "View History Across Versions",
+                  contextMenuGroupId: "navigation",
+                  contextMenuOrder: 3,
+                  run: () => {
+                    const t = targetAt();
+                    if (t) ctxRef.current.openView("history", t);
+                  },
+                });
+                editor.addAction({
+                  id: "validate_mixin",
+                  label: "Validate Mixin Target Across Versions",
+                  contextMenuGroupId: "navigation",
+                  contextMenuOrder: 4,
+                  run: () => {
+                    const t = targetAt();
+                    if (t) ctxRef.current.openView("validate", t);
                   },
                 });
                 editor.addAction({
@@ -286,7 +392,7 @@ export function CodeView({ tab }: { tab: CodeTab }) {
                   contextMenuGroupId: "9_cutcopypaste",
                   run: () => {
                     const t = targetAt();
-                    if (t) ctxRef.current.copy(awEntry(t), "Access Widener entry");
+                    if (t) ctxRef.current.copy(awEntry(t), "Access Widener entry", t);
                   },
                 });
                 editor.addAction({
@@ -295,7 +401,7 @@ export function CodeView({ tab }: { tab: CodeTab }) {
                   contextMenuGroupId: "9_cutcopypaste",
                   run: () => {
                     const t = targetAt();
-                    if (t) ctxRef.current.copy(atEntry(t), "Access Transformer entry");
+                    if (t) ctxRef.current.copy(atEntry(t), "Access Transformer entry", t);
                   },
                 });
                 editor.addAction({
@@ -304,7 +410,7 @@ export function CodeView({ tab }: { tab: CodeTab }) {
                   contextMenuGroupId: "9_cutcopypaste",
                   run: () => {
                     const t = targetAt();
-                    if (t) ctxRef.current.copy(mixinEntry(t), "Mixin target");
+                    if (t) ctxRef.current.copy(mixinEntry(t), "Mixin target", t);
                   },
                 });
               }}

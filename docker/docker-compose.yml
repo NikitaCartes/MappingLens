@@ -46,7 +46,7 @@ services:
       # CACHE_REFERENCE_INDEXES: "8"     # 34 to 61 MB each
       # CACHE_DECLARATIONS: "4"          # 10 to 19 MB each
       # CACHE_NAME_MAPS: "4"             # 17 to 32 MB each
-      # CACHE_SYMBOL_SOLVERS: "4"        # bounds the entry count only, not the heap
+      # CACHE_SYMBOL_SOLVERS: "4"        # 12 MB each, plus up to 40 MB that all of them share
       # CACHE_TOKENS: "500"              # 40 KB average, 970 KB for one of the largest classes
       # CACHE_PATHS: "2000"              # 19 KB per version
     volumes:

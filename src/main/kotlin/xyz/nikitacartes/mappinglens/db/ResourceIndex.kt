@@ -4,6 +4,7 @@ import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.nio.file.StandardCopyOption
 import java.sql.Connection
 import java.sql.DriverManager
 
@@ -39,20 +40,36 @@ object ResourceIndex {
 
     fun exists(databasePath: String): Boolean = Files.exists(path(databasePath))
 
-    /** Opens the index for the indexer, creating the file and the schema. The caller commits. */
+    /** The file a build writes to, which [publish] puts in the place of the index. */
+    private fun buildPath(databasePath: String): Path = path(databasePath).let { it.resolveSibling("${it.fileName}.tmp") }
+
+    /**
+     * Opens an empty file beside the index for the indexer. The server reads the old index until
+     * [publish] replaces it, so a build that fails leaves the old index in place.
+     */
     fun openWritable(databasePath: String): Connection {
-        val file = path(databasePath)
+        val file = buildPath(databasePath)
         file.parent?.let { Files.createDirectories(it) }
-        log.info("Opening resource index at {}", file)
+        Files.deleteIfExists(file)
+        log.info("Building resource index at {}", file)
         return DriverManager.getConnection(jdbcUrl(file)).apply {
             createStatement().use { st ->
-                st.execute("PRAGMA journal_mode=WAL;")
+                // A build that stops halfway is discarded, so there is nothing to roll back to.
+                st.execute("PRAGMA journal_mode=OFF;")
                 st.execute("PRAGMA synchronous=OFF;")
                 st.execute("PRAGMA temp_store=MEMORY;")
                 st.execute("PRAGMA cache_size=-262144;") // 256 MiB
             }
             autoCommit = false
         }
+    }
+
+    /** Replaces the index with the finished build. The caller has closed the connection to it. */
+    fun publish(databasePath: String) {
+        val index = path(databasePath)
+        // SQLite would replay the write-ahead log of the old file into the new one.
+        listOf("-wal", "-shm").forEach { Files.deleteIfExists(index.resolveSibling("${index.fileName}$it")) }
+        Files.move(buildPath(databasePath), index, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
     }
 
     /** Opens the index for reading, or null when the feature was never indexed. */
@@ -70,13 +87,9 @@ object ResourceIndex {
         }
     }
 
-    /** Drops and recreates every table. The indexer rebuilds the whole index in one run. */
+    /** Creates every table. The indexer builds the whole index in one run. */
     fun createSchema(conn: Connection) {
         conn.createStatement().use { st ->
-            listOf(
-                "translations_fts", "translations", "tr_keys",
-                "content_fts", RUNS, "blobs", "paths", "branch_versions", "versions",
-            ).forEach { st.execute("DROP TABLE IF EXISTS $it;") }
             st.execute(
                 """
                 CREATE TABLE versions(

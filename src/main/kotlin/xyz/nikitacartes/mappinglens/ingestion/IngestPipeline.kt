@@ -3,6 +3,7 @@ package xyz.nikitacartes.mappinglens.ingestion
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.data.GitCraftStore
 import xyz.nikitacartes.mappinglens.db.DeclarationIndexStore
+import xyz.nikitacartes.mappinglens.db.JarStamps
 import xyz.nikitacartes.mappinglens.db.ReferenceIndexStore
 import xyz.nikitacartes.mappinglens.db.SearchIndex
 import xyz.nikitacartes.mappinglens.service.ReferenceService
@@ -12,6 +13,7 @@ import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.transactions.TransactionManager
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.slf4j.LoggerFactory
+import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.Instant
 import xyz.nikitacartes.mappinglens.service.Descriptors
@@ -37,13 +39,16 @@ class IngestPipeline(private val config: AppConfig) {
      * [only] restricts the run to the given version ids, overriding `indexing.initial-versions`.
      * [references] is the scope of the prebuilt reverse-reference index: `releases`, `all` or `none`.
      * [declarations] is the same choice for the prebuilt declaration index.
+     *
+     * Returns the versions that failed. One bad version does not stop the run, so the caller has to
+     * look at the result to know that the index is not complete.
      */
     fun run(
         force: Boolean = false,
         only: List<String> = emptyList(),
         references: String = "releases",
         declarations: String = "all",
-    ) {
+    ): List<String> {
         val allSorted = store.versionIds()
         val rankOf = allSorted.withIndex().associate { (i, v) -> v to i }
         val filterList = (only.takeIf { it.isNotEmpty() } ?: config.initialVersions)
@@ -72,6 +77,7 @@ class IngestPipeline(private val config: AppConfig) {
         log.info("Indexing {} of {} versions", targets.size, allSorted.size)
 
         val known = allSorted.toSet()
+        val failed = mutableListOf<String>()
         SearchIndex.openWritable(config.databasePath).use { search ->
             for (version in targets) {
                 try {
@@ -80,15 +86,35 @@ class IngestPipeline(private val config: AppConfig) {
                 } catch (e: Exception) {
                     search.rollback()
                     log.error("Failed to index version {}: {}", version, e.message, e)
+                    failed += version
                 }
             }
             backfillSearchIndex(search)
         }
 
         syncSortIndex(rankOf)
-        buildDeclarationIndex(declarations)
-        buildReferenceIndex(references)
+        val forced = if (force) targets.toSet() else emptySet()
+        val declarationStamps = buildDeclarationIndex(declarations, forced)
+        buildReferenceIndex(references, forced, declarationStamps)
+        return failed
     }
+
+    /**
+     * The (version, namespace) pairs a prebuilt index has to read again, each with its named jar: the
+     * ones it does not hold, the ones whose jar is no longer the one it was built from, and the ones
+     * of the [forced] versions. A pair the file already holds stays in step with its jar in every
+     * [scope], because the server reads what is there.
+     */
+    private fun stalePairs(
+        versions: List<Pair<String, String>>,
+        scope: String,
+        forced: Set<String>,
+        stamps: Map<Pair<String, String>, String?>,
+    ): List<Pair<Pair<String, String>, Path>> = versions
+        .flatMap { (version, releaseType) -> config.mappings.map { (version to it) to releaseType } }
+        .filter { (pair, releaseType) -> scope == "all" || releaseType == "release" || pair in stamps }
+        .mapNotNull { (pair, _) -> config.sources.remappedJar(pair.first, pair.second)?.let { pair to it } }
+        .filter { (pair, jar) -> pair.first in forced || stamps[pair] != JarStamps.of(jar) }
 
     /**
      * Builds the prebuilt declaration index of every version in scope that has none, so the server
@@ -98,30 +124,42 @@ class IngestPipeline(private val config: AppConfig) {
      * All versions by default, where the reference index takes releases only: a (version, namespace)
      * costs 4.2 MB here against the ~200 MB it costs there, so all 526 versions in both namespaces
      * cost 4.3 GB and 7 minutes. Variants are included — a direct lookup by id answers for them, so
-     * they are asked about like any other version. A pair is skipped once built, since the jar behind
-     * it never changes.
+     * they are asked about like any other version. A pair is skipped while its jar stays the one it
+     * was built from.
+     *
+     * Returns the stamps the file ends with, which tell [buildReferenceIndex] about a pair that was
+     * built before the stamps existed. Such a pair is compared with its jar here. The scan costs about
+     * 0.3s where a rebuild of both indexes costs a second, and a pair that agrees is only stamped.
      */
-    private fun buildDeclarationIndex(scope: String) {
-        if (scope == "none") return
+    private fun buildDeclarationIndex(scope: String, forced: Set<String>): Map<Pair<String, String>, String?> {
+        if (scope == "none") return emptyMap()
         val versions = transaction {
             VersionTable.selectAll().map { it[VersionTable.versionId] to it[VersionTable.releaseType] }
         }
-        DeclarationIndexStore.openWritable(config.databasePath).use { conn ->
-            val built = DeclarationIndexStore.built(conn)
-            val todo = versions
-                .filter { scope == "all" || it.second == "release" }
-                .flatMap { (version, _) -> config.mappings.map { version to it } }
-                .filter { it !in built && config.sources.remappedJar(it.first, it.second) != null }
-            if (todo.isEmpty()) return
-            log.info("Building the declaration index of {} version/namespace pairs", todo.size)
+        return DeclarationIndexStore.openWritable(config.databasePath).use { conn ->
+            val stamps = JarStamps.read(conn, JarStamps.DECLARATIONS)
+            val todo = stalePairs(versions, scope, forced, stamps)
+            if (todo.isEmpty()) return stamps
+            log.info("Reading the declarations of {} version/namespace pairs", todo.size)
             val started = System.currentTimeMillis()
-            todo.forEach { (version, namespace) ->
-                val jar = config.sources.remappedJar(version, namespace)!!.toFile()
-                DeclarationIndexStore.write(conn, version, namespace, DeclarationIndexStore.scan(jar))
+            var built = 0
+            todo.forEach { (pair, jar) ->
+                val (version, namespace) = pair
+                val classes = DeclarationIndexStore.scan(jar.toFile())
+                val unstamped = pair in stamps && stamps[pair] == null
+                if (!unstamped || !DeclarationIndexStore.holds(conn, version, namespace, classes)) {
+                    // The references came from the same old jar. They are unmarked first, so a run that
+                    // stops between the two files does not leave them looking current.
+                    if (unstamped) ReferenceIndexStore.forget(config.databasePath, version, namespace)
+                    DeclarationIndexStore.write(conn, version, namespace, classes)
+                    built++
+                    log.debug("  declarations of {} ({}) built", version, namespace)
+                }
+                JarStamps.write(conn, JarStamps.DECLARATIONS, version, namespace, JarStamps.of(jar))
                 conn.commit()
-                log.debug("  declarations of {} ({}) built", version, namespace)
             }
-            log.info("Built {} pairs in {}s", todo.size, (System.currentTimeMillis() - started) / 1000)
+            log.info("Built {} of {} pairs in {}s", built, todo.size, (System.currentTimeMillis() - started) / 1000)
+            JarStamps.read(conn, JarStamps.DECLARATIONS)
         }
     }
 
@@ -131,9 +169,14 @@ class IngestPipeline(private val config: AppConfig) {
      *
      * Releases by default. All 515 versions would cost 10.3 GB and 11 minutes where the 47 releases
      * cost 0.96 GB and a minute, and a version outside the file still answers, by the scan. A
-     * (version, namespace) pair is skipped once built, since the jar behind it never changes.
+     * (version, namespace) pair is skipped while its jar stays the one it was built from. A pair built
+     * before the stamps is current when [declarationStamps] says that its declarations are.
      */
-    private fun buildReferenceIndex(scope: String) {
+    private fun buildReferenceIndex(
+        scope: String,
+        forced: Set<String>,
+        declarationStamps: Map<Pair<String, String>, String?>,
+    ) {
         if (scope == "none") return
         val versions = transaction {
             VersionTable.selectAll()
@@ -141,21 +184,25 @@ class IngestPipeline(private val config: AppConfig) {
                 .map { it[VersionTable.versionId] to it[VersionTable.releaseType] }
         }
         ReferenceIndexStore.openWritable(config.databasePath).use { conn ->
-            val built = ReferenceIndexStore.built(conn)
-            val todo = versions
-                .filter { scope == "all" || it.second == "release" }
-                .flatMap { (version, _) -> config.mappings.map { version to it } }
-                .filter { it !in built && config.sources.remappedJar(it.first, it.second) != null }
+            val stamps = JarStamps.read(conn, JarStamps.REFERENCES)
+            val todo = stalePairs(versions, scope, forced, stamps)
             if (todo.isEmpty()) return
-            log.info("Building the reference index of {} version/namespace pairs", todo.size)
+            log.info("Reading the references of {} version/namespace pairs", todo.size)
             val started = System.currentTimeMillis()
-            todo.forEach { (version, namespace) ->
-                val jar = config.sources.remappedJar(version, namespace)!!.toFile()
-                ReferenceIndexStore.write(conn, version, namespace, ReferenceService.scanJar(jar))
+            var built = 0
+            todo.forEach { (pair, jar) ->
+                val (version, namespace) = pair
+                val stamp = JarStamps.of(jar)
+                val current = version !in forced && pair in stamps && stamps[pair] == null && declarationStamps[pair] == stamp
+                if (!current) {
+                    ReferenceIndexStore.write(conn, version, namespace, ReferenceService.scanJar(jar.toFile()))
+                    built++
+                    log.debug("  references of {} ({}) built", version, namespace)
+                }
+                JarStamps.write(conn, JarStamps.REFERENCES, version, namespace, stamp)
                 conn.commit()
-                log.debug("  references of {} ({}) built", version, namespace)
             }
-            log.info("Built {} pairs in {}s", todo.size, (System.currentTimeMillis() - started) / 1000)
+            log.info("Built {} of {} pairs in {}s", built, todo.size, (System.currentTimeMillis() - started) / 1000)
         }
     }
 

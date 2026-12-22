@@ -101,6 +101,7 @@ object DeclarationIndexStore {
                         "version TEXT, ns TEXT, PRIMARY KEY(version, ns)) WITHOUT ROWID;"
                 )
             }
+            JarStamps.addColumn(this, JarStamps.DECLARATIONS)
             autoCommit = false
         }
     }
@@ -132,6 +133,20 @@ object DeclarationIndexStore {
             ps.setString(1, version); ps.setString(2, namespace); ps.executeUpdate()
         }
     }
+
+    /** Whether the file holds exactly [classes] for one (version, namespace). */
+    fun holds(conn: Connection, version: String, namespace: String, classes: Map<String, ClassDecl>): Boolean =
+        conn.prepareStatement("SELECT owner, blob FROM decls WHERE version = ? AND ns = ?").use { ps ->
+            ps.setString(1, version); ps.setString(2, namespace)
+            ps.executeQuery().use { rs ->
+                var rows = 0
+                while (rs.next()) {
+                    if (classes[rs.getString(1)] != decode(inflate(rs.getBytes(2)))) return false
+                    rows++
+                }
+                rows == classes.size
+            }
+        }
 
     /** One class, or null when the file holds no such class. [ps] comes from [readStatement]. */
     fun read(ps: PreparedStatement, version: String, namespace: String, owner: String): ClassDecl? {

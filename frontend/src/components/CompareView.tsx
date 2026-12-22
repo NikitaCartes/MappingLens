@@ -4,6 +4,7 @@ import { Button, Segmented, Select, Spin, Tabs } from "antd";
 import { fetchBytecode, fetchDiff, fetchDiffFiles, fetchPatch, fetchSource, patchDownloadUrl, ApiRequestError } from "../api";
 import type { DiffResponse, FileDiffResponse, SourceNamespace, VersionInfo } from "../types";
 import { messageOf } from "../util";
+import { readLink, updateLink } from "../link";
 
 /** Sentinel `selectedFile` meaning "the whole version-to-version patch, all files". */
 const WHOLE_PATCH = "\0whole";
@@ -17,10 +18,11 @@ const SUMMARY_ROWS: { label: string; keys: [keyof DiffResponse["summary"], keyof
 interface Props {
   versions: VersionInfo[];
   initialTo?: string;
-  initialNamespace: SourceNamespace;
+  namespace: SourceNamespace;
+  onNamespace: (ns: SourceNamespace) => void;
 }
 
-export function CompareView({ versions, initialTo, initialNamespace }: Props) {
+export function CompareView({ versions, initialTo, namespace, onNamespace }: Props) {
   // API returns newest → oldest already.
   const options = versions.map((v) => ({
     value: v.id,
@@ -33,9 +35,9 @@ export function CompareView({ versions, initialTo, initialNamespace }: Props) {
     return idx >= 0 && idx + 1 < versions.length ? versions[idx + 1].id : versions[0]?.id;
   }, [versions, defaultTo]);
 
-  const [from, setFrom] = useState<string | undefined>(defaultFrom);
-  const [to, setTo] = useState<string | undefined>(defaultTo);
-  const [namespace, setNamespace] = useState<SourceNamespace>(initialNamespace);
+  const [link] = useState(readLink);
+  const [from, setFrom] = useState<string | undefined>(link.get("from") ?? defaultFrom);
+  const [to, setTo] = useState<string | undefined>(link.get("to") ?? defaultTo);
 
   const [diff, setDiff] = useState<DiffResponse | undefined>(undefined);
   const [files, setFiles] = useState<FileDiffResponse | undefined>(undefined);
@@ -44,8 +46,10 @@ export function CompareView({ versions, initialTo, initialNamespace }: Props) {
 
   // Default to the whole-version patch so the pane always shows something (and never sits on a
   // stale "loading" when the selection is cleared mid-flight).
-  const [selectedFile, setSelectedFile] = useState<string>(WHOLE_PATCH);
-  const [viewMode, setViewMode] = useState<"patch" | "source" | "bytecode">("patch");
+  const [selectedFile, setSelectedFile] = useState<string>(link.get("file") ?? WHOLE_PATCH);
+  const [viewMode, setViewMode] = useState<"patch" | "source" | "bytecode">(
+    (["source", "bytecode"] as const).find((m) => m === link.get("as")) ?? "patch",
+  );
   const [patch, setPatch] = useState("");
   const [patchStatus, setPatchStatus] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
   const [patchError, setPatchError] = useState<string | undefined>(undefined);
@@ -63,7 +67,6 @@ export function CompareView({ versions, initialTo, initialNamespace }: Props) {
     const controller = new AbortController();
     setLoading(true);
     setError(undefined);
-    setSelectedFile(WHOLE_PATCH);
     Promise.all([
       fetchDiff(from, to, namespace, controller.signal),
       fetchDiffFiles(from, to, namespace, controller.signal),
@@ -83,11 +86,27 @@ export function CompareView({ versions, initialTo, initialNamespace }: Props) {
 
   const openFile = (path: string) => setSelectedFile(path);
 
+  // Another pair of versions has other files.
+  const pick = <T,>(set: (value: T) => void) => (value: T) => {
+    set(value);
+    setSelectedFile(WHOLE_PATCH);
+  };
+
   // Load the selected file in whichever mode is active. "patch" is the unified diff; "source" and
   // "bytecode" fetch the whole class in both versions for a side-by-side Monaco diff (compare two
   // files in full, not just the patch). A 404 on one side (added/removed class) becomes an empty
   // side so the diff shows a full add/remove.
   const isWhole = selectedFile === WHOLE_PATCH;
+
+  useEffect(() => {
+    updateLink({
+      from,
+      to,
+      file: isWhole ? undefined : selectedFile,
+      as: isWhole || viewMode === "patch" ? undefined : viewMode,
+    });
+    return () => updateLink({ from: undefined, to: undefined, file: undefined, as: undefined });
+  }, [from, to, selectedFile, isWhole, viewMode]);
 
   useEffect(() => {
     if (!selectedFile || !from || !to) return;
@@ -264,7 +283,7 @@ export function CompareView({ versions, initialTo, initialNamespace }: Props) {
           placeholder="from"
           value={from}
           options={options}
-          onChange={setFrom}
+          onChange={pick(setFrom)}
           optionFilterProp="label"
         />
         <span className="compare-arrow">→</span>
@@ -275,13 +294,13 @@ export function CompareView({ versions, initialTo, initialNamespace }: Props) {
           placeholder="to"
           value={to}
           options={options}
-          onChange={setTo}
+          onChange={pick(setTo)}
           optionFilterProp="label"
         />
         <Segmented
           size="small"
           value={namespace}
-          onChange={(val) => setNamespace(val as SourceNamespace)}
+          onChange={(val) => pick(onNamespace)(val as SourceNamespace)}
           options={[
             { label: "Yarn", value: "yarn" },
             { label: "Mojmap", value: "mojmap" },

@@ -72,6 +72,10 @@ object DatabaseFactory {
                 FieldTable,
                 SourceFileTable,
             )
+            // `create` leaves an existing table as it is, so an index built before a column existed
+            // gets the column here. Every such column is nullable, and null reads as "not recorded".
+            SchemaUtils.addMissingColumnsStatements(VersionTable, ClassTable, MethodTable, FieldTable)
+                .forEach { exec(it) }
 
             // Names used to be searched through one FTS5 table here, over every version at once.
             // They now live in a file of its own, one table for each version (see SearchIndex), so

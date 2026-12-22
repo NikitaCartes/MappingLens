@@ -13,16 +13,15 @@ import type {
 import { Sidebar, type Mode } from "./components/Sidebar";
 import { CodeView, tabLabel } from "./components/CodeView";
 import { CompareView } from "./components/CompareView";
-import { InheritanceView, hierarchyTabLabel } from "./components/InheritanceView";
-import { ReferencesView, referencesTabLabel } from "./components/ReferencesView";
+import { HistoryView } from "./components/HistoryView";
+import { InheritanceView } from "./components/InheritanceView";
+import { ReferencesView } from "./components/ReferencesView";
 import { ResourcesView } from "./components/ResourcesView";
-import {
-  OpenClassProvider,
-  type OpenClassRequest,
-  type OpenHierarchyRequest,
-  type OpenReferencesRequest,
-} from "./openClass";
-import { classKey, type Tab } from "./tabs";
+import { ValidateView } from "./components/ValidateView";
+import { readLink, updateLink } from "./link";
+import { OpenClassProvider, type OpenClassRequest, type OpenViewRequest } from "./openClass";
+import { classKey, nameIn, sameClass, VIEW_KINDS, type CodeTab, type Tab, type ViewKind, type ViewTab } from "./tabs";
+import { parseTarget, targetKey, targetTitle } from "./tokens";
 
 function useDebounced<T>(value: T, ms: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -40,27 +39,89 @@ function pickDefaultVersion(versions: VersionInfo[]): string | undefined {
 }
 
 const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
+
+const VIEW_ICON: Record<ViewKind, string> = { hierarchy: "⇕", references: "↗", history: "⟲", validate: "✓" };
+
+/** `prev` with the class open, and the key of its tab. A class that is open already keeps its tab. */
+function withClass(prev: Tab[], req: OpenClassRequest & { version: string; namespace: SourceNamespace }) {
+  const { version, names, namespace, reveal } = req;
+  const open = prev.find((t): t is CodeTab => t.kind === "code" && t.version === version && sameClass(t.names, names));
+  if (!open) {
+    const tab: Tab = { kind: "code", key: classKey(version, names), version, names, namespace, reveal };
+    return { tabs: [...prev, tab], key: tab.key };
+  }
+  // The position is found in the source, in the namespace the request names it in.
+  const shown = reveal ? { ...open, reveal, bytecode: false, namespace: reveal.targets?.[open.namespace] ? open.namespace : namespace } : open;
+  return { tabs: prev.map((t) => (t === open ? shown : t)), key: open.key };
+}
+
+function withView(prev: Tab[], { kind, target, version, namespace }: OpenViewRequest) {
+  const key = `${kind} ${version} ${targetKey(target)} ${namespace}`;
+  const tabs = prev.some((t) => t.key === key) ? prev : [...prev, { kind, key, version, target, namespace }];
+  return { tabs, key };
+}
+
+/** The tabs survive a refresh in the session. The address names the active one, so a link to it can be shared. */
+const TABS_KEY = "mappinglens.tabs";
+
+function initialTabs(link: URLSearchParams): { tabs: Tab[]; key?: string } {
+  let tabs: Tab[] = [];
+  try {
+    tabs = JSON.parse(sessionStorage.getItem(TABS_KEY) ?? "[]") as Tab[];
+  } catch {
+    // Storage is blocked or holds something else. The address still opens the active tab.
+  }
+  const target = link.get("target");
+  const version = link.get("tabVersion") ?? link.get("version");
+  if (!target || !version) return { tabs, key: tabs[0]?.key };
+  const namespace: SourceNamespace = (link.get("tabNs") ?? link.get("ns")) === "yarn" ? "yarn" : "mojmap";
+  const kind = VIEW_KINDS.find((k) => k === link.get("view"));
+  if (kind) return withView(tabs, { kind, target: parseTarget(target), version, namespace });
+  const line = Number(link.get("line")) || undefined;
+  return withClass(tabs, { names: { [namespace]: target }, version, namespace, reveal: line ? { line } : undefined });
+}
+
+/** The parameters of the address that name one tab. */
+function tabLink(tab: Tab | undefined, version: string | undefined, namespace: SourceNamespace) {
+  const target = tab && (tab.kind === "code" ? nameIn(tab.names, tab.namespace) : targetKey(tab.target));
+  return {
+    view: tab && tab.kind !== "code" ? tab.kind : undefined,
+    target,
+    tabVersion: tab && tab.version !== version ? tab.version : undefined,
+    tabNs: tab && tab.namespace !== namespace ? tab.namespace : undefined,
+  };
+}
+
+const oneOf = <T extends string>(value: string | null, options: readonly T[], fallback: T): T =>
+  options.find((o) => o === value) ?? fallback;
+
 export default function App() {
   const [versions, setVersions] = useState<VersionInfo[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
-  const [selectedVersion, setSelectedVersion] = useState<string | undefined>(undefined);
+  const [link] = useState(readLink);
+  const [selectedVersion, setSelectedVersion] = useState<string | undefined>(link.get("version") ?? undefined);
   const [showSnapshots, setShowSnapshots] = useState(false);
   // ponytail: mojmap default — new versions are mojmap-only (no recent yarn). Derive per-version if yarn-only versions matter.
-  const [sourceNamespace, setSourceNamespace] = useState<SourceNamespace>("mojmap");
-  const [mode, setMode] = useState<Mode>("search");
+  const [sourceNamespace, setSourceNamespace] = useState(oneOf<SourceNamespace>(link.get("ns"), ["yarn", "mojmap"], "mojmap"));
+  const [mode, setMode] = useState(oneOf<Mode>(link.get("mode"), ["search", "browse", "compare"], "search"));
   // The two explorers: the mappings of the game, and the resources of the game. They share nothing
   // but the header, so the switch replaces the whole layout instead of a pane inside it.
-  const [explorer, setExplorer] = useState<"mappings" | "resources">("mappings");
+  const [explorer, setExplorer] = useState(
+    oneOf<"mappings" | "resources">(link.get("explorer"), ["mappings", "resources"], "mappings"),
+  );
 
-  const [searchNamespace, setSearchNamespace] = useState<SearchNamespace>("all");
-  const [type, setType] = useState<SearchType>("all");
-  const [query, setQuery] = useState("");
+  const [searchNamespace, setSearchNamespace] = useState(
+    oneOf<SearchNamespace>(link.get("in"), ["all", "yarn", "mojmap", "intermediary"], "all"),
+  );
+  const [type, setType] = useState(oneOf<SearchType>(link.get("type"), ["all", "class", "method", "field"], "all"));
+  const [query, setQuery] = useState(link.get("q") ?? "");
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | undefined>(undefined);
   const [response, setResponse] = useState<SearchResponse | undefined>(undefined);
 
-  const [tabs, setTabs] = useState<Tab[]>([]);
-  const [activeKey, setActiveKey] = useState<string | undefined>(undefined);
+  const [initial] = useState(() => initialTabs(link));
+  const [tabs, setTabs] = useState<Tab[]>(initial.tabs);
+  const [activeKey, setActiveKey] = useState<string | undefined>(initial.key);
 
   const debouncedQuery = useDebounced(query, 150);
 
@@ -105,47 +166,59 @@ export default function App() {
     return () => controller.abort();
   }, [debouncedQuery, selectedVersion, type, searchNamespace]);
 
+  // Keep the address and the session on what is shown.
+  const active = tabs.find((t) => t.key === activeKey);
+  useEffect(() => {
+    const mappings = explorer === "mappings";
+    updateLink({
+      explorer: mappings ? undefined : explorer,
+      version: mappings ? selectedVersion : undefined,
+      ns: mappings && sourceNamespace !== "mojmap" ? sourceNamespace : undefined,
+      mode: mappings && mode !== "search" ? mode : undefined,
+      q: mappings && mode === "search" ? debouncedQuery.trim() : undefined,
+      in: mappings && mode === "search" && searchNamespace !== "all" ? searchNamespace : undefined,
+      type: mappings && mode === "search" && type !== "all" ? type : undefined,
+      ...tabLink(mappings && mode !== "compare" ? active : undefined, selectedVersion, sourceNamespace),
+    });
+  }, [explorer, selectedVersion, sourceNamespace, mode, debouncedQuery, searchNamespace, type, active]);
+
+  useEffect(() => {
+    // The position was for the moment the tab opened, so a refresh does not repeat it.
+    const kept = tabs.map((t) => (t.kind === "code" ? { ...t, reveal: undefined } : t));
+    try {
+      sessionStorage.setItem(TABS_KEY, JSON.stringify(kept));
+    } catch {
+      // Storage is blocked. The tabs then last until the refresh.
+    }
+  }, [tabs]);
+
   const openClass = useCallback(
     (req: OpenClassRequest) => {
       const version = req.version ?? selectedVersion;
       if (!version) return;
-      const namespace = req.namespace ?? sourceNamespace;
-      const key = classKey(version, req.names);
-      setTabs((prev) =>
-        prev.some((t) => t.key === key) ? prev : [...prev, { kind: "code", key, version, names: req.names, namespace }],
-      );
-      setActiveKey(key);
+      const next = { ...req, version, namespace: req.namespace ?? sourceNamespace };
+      setTabs((prev) => {
+        const { tabs, key } = withClass(prev, next);
+        setActiveKey(key);
+        return tabs;
+      });
     },
     [selectedVersion, sourceNamespace],
   );
 
-  const openHierarchy = useCallback((req: OpenHierarchyRequest) => {
-    const key = `hierarchy ${req.version} ${req.className} ${req.namespace}`;
-    setTabs((prev) =>
-      prev.some((t) => t.key === key)
-        ? prev
-        : [...prev, { kind: "hierarchy", key, version: req.version, className: req.className, namespace: req.namespace }],
-    );
-    setActiveKey(key);
+  const openView = useCallback((req: OpenViewRequest) => {
+    setTabs((prev) => {
+      const { tabs, key } = withView(prev, req);
+      setActiveKey(key);
+      return tabs;
+    });
   }, []);
 
-  const openReferences = useCallback((req: OpenReferencesRequest) => {
-    const key = `references ${req.version} ${req.query} ${req.namespace}`;
-    setTabs((prev) =>
-      prev.some((t) => t.key === key)
-        ? prev
-        : [
-            ...prev,
-            { kind: "references", key, version: req.version, query: req.query, title: req.title, namespace: req.namespace },
-          ],
-    );
-    setActiveKey(key);
+  const changeTab = useCallback((key: string, patch: Partial<CodeTab>) => {
+    setTabs((prev) => prev.map((t) => (t.key === key && t.kind === "code" ? { ...t, ...patch } : t)));
   }, []);
 
-  const tabActions = useMemo(
-    () => ({ openClass, openHierarchy, openReferences }),
-    [openClass, openHierarchy, openReferences],
-  );
+  const tabActions = useMemo(() => ({ openClass, openView }), [openClass, openView]);
 
   const closeTab = useCallback((key: string) => {
     setTabs((prev) => {
@@ -160,6 +233,13 @@ export default function App() {
     });
   }, []);
 
+  const viewOf = (tab: ViewTab) => {
+    if (tab.kind === "hierarchy") return <InheritanceView tab={tab} />;
+    if (tab.kind === "references") return <ReferencesView tab={tab} />;
+    if (tab.kind === "history") return <HistoryView tab={tab} />;
+    return versions && <ValidateView tab={tab} versions={versions} />;
+  };
+
   const main = (() => {
     if (versionsError) {
       return (
@@ -169,7 +249,14 @@ export default function App() {
       );
     }
     if (mode === "compare" && versions) {
-      return <CompareView versions={versions} initialTo={selectedVersion} initialNamespace={sourceNamespace} />;
+      return (
+        <CompareView
+          versions={versions}
+          initialTo={selectedVersion}
+          namespace={sourceNamespace}
+          onNamespace={setSourceNamespace}
+        />
+      );
     }
     if (tabs.length === 0) {
       return (
@@ -191,8 +278,7 @@ export default function App() {
           }}
           items={tabs.map((t) => ({
             key: t.key,
-            label:
-              t.kind === "hierarchy" ? hierarchyTabLabel(t) : t.kind === "references" ? referencesTabLabel(t) : tabLabel(t),
+            label: t.kind === "code" ? tabLabel(t) : `${VIEW_ICON[t.kind]} ${targetTitle(t.target)}`,
           }))}
         />
         <div className="editor-content">
@@ -200,12 +286,10 @@ export default function App() {
               view's scroll position and its local toggles instead of remounting from scratch. */}
           {tabs.map((t) => (
             <div key={t.key} className="tab-pane" style={{ display: t.key === activeKey ? undefined : "none" }}>
-              {t.kind === "hierarchy" ? (
-                <InheritanceView tab={t} />
-              ) : t.kind === "references" ? (
-                <ReferencesView tab={t} />
+              {t.kind === "code" ? (
+                <CodeView tab={t} active={t.key === activeKey} onChange={changeTab} />
               ) : (
-                <CodeView tab={t} />
+                viewOf(t)
               )}
             </div>
           ))}

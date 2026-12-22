@@ -24,7 +24,7 @@ class GitSourceRepository(private val repoRoot: Path) {
     fun isGitWorkTree(): Boolean = runGitText("rev-parse", "--is-inside-work-tree")?.trim() == "true"
 
     fun diff(fromVersionId: String, toVersionId: String, pathPrefix: String? = null): List<DiffEntry>? {
-        if (!isGitWorkTree()) return null
+        if (isOption(fromVersionId) || isOption(toVersionId) || !isGitWorkTree()) return null
         val normalizedPrefix = pathPrefix?.let(::normalizeRelativePath)?.takeIf { it.isNotBlank() }
         val pathSpec = normalizedPrefix?.let { "$SOURCE_TREE/$it" } ?: SOURCE_TREE
         val output = runGitBytes(
@@ -62,7 +62,7 @@ class GitSourceRepository(private val repoRoot: Path) {
     }
 
     fun scan(versionId: String): List<SourceFileInfo>? {
-        if (!isGitWorkTree()) return null
+        if (isOption(versionId) || !isGitWorkTree()) return null
         val entries = listSourceEntries(versionId) ?: return emptyList()
         val javaEntries = entries.filter { it.relativePath.endsWith(".java") }
         if (javaEntries.isEmpty()) return emptyList()
@@ -79,7 +79,7 @@ class GitSourceRepository(private val repoRoot: Path) {
     }
 
     fun read(versionId: String, relativePath: String): String? {
-        if (!isGitWorkTree()) return null
+        if (isOption(versionId) || !isGitWorkTree()) return null
         val normalizedPath = normalizeRelativePath(relativePath)
         val bytes = runGitBytes("show", "$versionId:$SOURCE_TREE/$normalizedPath") ?: return null
         return bytes.toString(StandardCharsets.UTF_8)
@@ -94,7 +94,7 @@ class GitSourceRepository(private val repoRoot: Path) {
      * `summary` lines and no ref lookup is needed.
      */
     fun blame(versionId: String, relativePath: String): List<String>? {
-        if (!isGitWorkTree()) return null
+        if (isOption(versionId) || !isGitWorkTree()) return null
         val path = normalizeRelativePath(relativePath)
         // Tags replace spaces with underscores, as VersionMeta.gitTagYarn does; a ref cannot hold a space.
         val tag = versionId.replace(' ', '_')
@@ -112,6 +112,12 @@ class GitSourceRepository(private val repoRoot: Path) {
         }
         return lines.takeIf { it.isNotEmpty() }
     }
+
+    /**
+     * Whether Git would read [versionId] as an option. The ids come from the request, and
+     * `git diff --output=<file>` overwrites any file the server can write.
+     */
+    private fun isOption(versionId: String): Boolean = versionId.startsWith("-")
 
     private fun isCommitId(token: String): Boolean =
         (token.length == 40 || token.length == 64) && token.all { it in '0'..'9' || it in 'a'..'f' }

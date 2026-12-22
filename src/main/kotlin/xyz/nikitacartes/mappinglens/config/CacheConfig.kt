@@ -30,13 +30,13 @@ data class CacheConfig(
     /**
      * JavaParser symbol solvers, which hold one open jar handle per library of the version.
      *
-     * This count does not bound the heap, and no count can. A fresh solver is 12 MB and grows as it
-     * resolves classes, to 57 MB after 240 of them, with no plateau in that range: browsing a whole
-     * version is on the order of 0.5 to 1 GB. Evicting a solver returns none of it, because
+     * A fresh solver is 12 MB and grows as it resolves classes, to 57 MB after 240 of them, with no
+     * plateau in that range. Evicting a solver returns none of it, because
      * `JavaParserFacade.instances` is a static `WeakHashMap<TypeSolver, JavaParserFacade>` whose
      * value holds its own key, so no entry of that map is ever collected. Measured: after one solver
      * grew to 36.4 MB, dropping it returned 0 and `JavaParserFacade.clearInstances()` returned
-     * 28.3 MB. Calling that is the only lever JavaParser offers, and nothing calls it yet.
+     * 28.3 MB. TokenService therefore calls that once per 200 resolved classes, which keeps all the
+     * solvers together near the size one of them has after 200 classes.
      */
     val symbolSolvers: Int = 4,
     /**

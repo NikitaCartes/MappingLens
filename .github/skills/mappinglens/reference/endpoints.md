@@ -46,15 +46,16 @@ anchors and `fabric.mod.json` constraints are out of scope.
 
 `GET /api/v1/search?q={query}&version={version}&type={type}&namespace={namespace}&limit={limit}&offset={offset}&exact={bool}&includeSynthetic={bool}`
 
-- `q` is required. Owner/member forms (`Block#getDefaultState`) and simple names (`BlockState`) both
-  work.
+- `q` is required. Owner/member forms (`Block#getDefaultState`), simple names (`BlockState`) and dotted
+  names from Java source (`net.minecraft.world.entity.Entity.Pose`) all work.
+- An unknown `version` returns `404`.
 - `type`: `class`, `method`, `field`, `all`. `namespace`: `yarn`, `mojmap`, `intermediary`, `all`.
 - `exact=true` is for an exact-name lookup only. Fuzzy or prefix search works better otherwise.
 - FTS matches prefix-on-token: a mid-name substring misses, while a leading token prefix hits. When
   recall is thin, retry with the simple name (`BlockState`), `exact=true` for the full name, or
   `namespace=all` when the namespace is uncertain.
-- An inherited member resolves under its declaring class, not the subclass a caller holds. Search the
-  supertype (via `/hierarchy`) when the subclass names nothing.
+- An inherited member resolves under its declaring class, not the subclass a caller holds.
+  `Subclass#member` covers the supertypes, and the row names the class that declares the member.
 - `score` runs `0` to just under `1`, and **higher is better**. `results` already comes back best
   first. The value is derived from the FTS5 bm25 rank of that one query, so it ranks one call's
   results and means nothing across calls.
@@ -148,6 +149,7 @@ anchors and `fabric.mod.json` constraints are out of scope.
 - `file`: exact or prefix source path filter. Takes precedence over `path`.
 - `function`, `context`, `limit`: read only when `format=patch`/`git`, with the same meaning as on
   the patch endpoint.
+- An unknown version returns `404`. A version without the namespace returns `422`.
 - `format`: `json` (default), `patch`, `git`. Use `json` for which source files changed, `patch` or
   `git` for raw unified diff text.
 
@@ -157,7 +159,8 @@ anchors and `fabric.mod.json` constraints are out of scope.
 
 - `path` / `file`: folder or source file prefix, such as `net/minecraft/block` or
   `net/minecraft/block/Block.java`.
-- `function`: method filter, such as `getDefaultState` or `Block#getDefaultState`.
+- `function`: method filter, such as `getDefaultState` or `Block#getDefaultState`. The patch keeps the
+  hunks inside the declarations of that method.
 - `context`: hunk context lines (0-20, default 3).
 - `ignoreWhitespace` (default `false`): collapses hunks that differ only in whitespace, line breaks
   or reindentation. Also available on `/diff/files?format=patch`.
@@ -474,7 +477,7 @@ Optional. A deployment without an mcmeta clone answers every one of these `404 r
 
 ## Meta / health
 
-`GET /health` is a liveness probe only: plain `ok`, no DB read, not rate-limited. To probe a
-deployment, read single-version counts from `GET /api/v1/versions/{version}` and features from
+`GET /health` answers `{status, versions, latestRelease, indexedAt}`, or `503` when the index is not
+readable. It is not rate-limited. To probe a deployment, read single-version counts from `GET /api/v1/versions/{version}` and features from
 `GET /api/v1/resources/versions` (`404 resources_disabled` when disabled).
 `GET /openapi.yaml`, `GET /openapi.json`, and `GET /docs` (Swagger UI).

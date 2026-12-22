@@ -36,8 +36,10 @@ export interface SearchResultEntry {
   mojmap?: string | null;
   obfuscated?: string | null;
   owner?: ClassRef | null;
-  // Intermediary whatever `namespace` asked for; named descriptors are not indexed.
+  // Intermediary whatever `namespace` asked for.
   intermediaryDescriptor?: string | null;
+  yarnDescriptor?: string | null;
+  mojmapDescriptor?: string | null;
   score: number;
 }
 
@@ -191,6 +193,59 @@ export interface ReferenceGroup {
 export interface ReferenceResponse {
   namespace: string;
   results: ReferenceGroup[];
+}
+
+export interface HistoryMember {
+  intermediary?: string | null;
+  yarn?: string | null;
+  mojmap?: string | null;
+  intermediaryDescriptor?: string | null;
+  mojmapDescriptor?: string | null;
+}
+
+export interface HistorySpan {
+  from: string;
+  to: string;
+  versions: number;
+  present: boolean;
+  // A class query
+  intermediary?: string | null;
+  yarn?: string | null;
+  mojmap?: string | null;
+  // A member query
+  owner?: string | null;
+  members?: HistoryMember[];
+  reason?: string | null;
+  declaredIn?: string | null;
+}
+
+export interface HistoryResponse {
+  namespace: string;
+  results: { query: string; type: string; spans: HistorySpan[] }[];
+}
+
+export interface ValidateTarget {
+  id: string;
+  owner: string;
+  method: string;
+  descriptor?: string;
+  at?: { value: "INVOKE" | "FIELD"; target: string };
+}
+
+export interface ValidateSpan {
+  from: string;
+  to: string;
+  versions: number;
+  status: string; // ok | renamed | inherited | call_moved | missing
+  atCount?: number | null;
+  closest?: string | null;
+  movedTo?: string | null;
+  reason?: string | null;
+}
+
+export interface ValidateResponse {
+  namespace: string;
+  results: { id: string; spans: ValidateSpan[] }[];
 }
 
 export interface SourceToken {

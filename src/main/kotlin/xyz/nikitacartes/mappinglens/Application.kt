@@ -14,6 +14,7 @@ import io.ktor.serialization.kotlinx.json.*
 import io.ktor.server.application.*
 import io.ktor.server.engine.*
 import io.ktor.server.netty.*
+import io.ktor.server.plugins.*
 import io.ktor.server.plugins.calllogging.*
 import io.ktor.server.plugins.contentnegotiation.*
 import io.ktor.server.plugins.cors.routing.*
@@ -32,6 +33,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.yaml.snakeyaml.Yaml
+import java.net.InetAddress
 import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
@@ -80,7 +82,12 @@ private fun runIndex(args: Array<String>, log: Logger) {
         System.err.println("Unknown -decl=$declarations. Use releases, all or none.")
         exitProcess(2)
     }
-    IngestPipeline(startup.appConfig).run(force, only, references, declarations)
+    val failed = IngestPipeline(startup.appConfig).run(force, only, references, declarations)
+    if (failed.isNotEmpty()) {
+        // The exit code is what the container reads to keep the versions pending for its next cycle.
+        log.error("Index build finished, but {} versions failed: {}", failed.size, failed.joinToString())
+        exitProcess(1)
+    }
     log.info("Index build complete.")
 }
 
@@ -144,16 +151,17 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
     install(RateLimit) {
         register {
             rateLimiter(limit = 200, refillPeriod = 60.seconds)
+            // Without a key, all clients share one bucket and one busy client locks the others out.
+            requestKey { call -> clientAddress(call) }
         }
     }
 
-    // Mappings for a given version never change, so let clients/CDNs cache successful /api/v1 responses
-    // for a month. Only 2xx (or default-200, where status() is still null at respond time) are cached —
-    // errors keep an explicit non-2xx status so a 404 for a not-yet-indexed class isn't frozen for weeks.
-    // `/api/v1/versions` is the exception. It is the catalog, not per-version data: an indexer run adds
-    // versions and changes the counts and the namespace flags of the ones already listed. A month-long
-    // immutable copy froze that in every browser. The catalog is small, so a minute keeps repeated
-    // navigation cheap and still shows an index rebuilt while the page was open.
+    // Clients and CDNs cache successful /api/v1 responses for an hour. Only 2xx (or default-200, where
+    // status() is still null at respond time) are cached: errors keep an explicit non-2xx status, so a
+    // 404 for a class that is not indexed yet is not frozen.
+    // An indexer run changes every kind of answer. It adds versions, which moves the default version
+    // and the ranges, and a new yarn build renames classes in a version that is already indexed.
+    // The bytes of a resource file are the exception: a version keeps the files it was released with.
     install(createApplicationPlugin("ApiCacheHeaders") {
         onCallRespond { call ->
             // GET only: POST /exists is keyed on its request body, which a URL-keyed shared cache
@@ -162,8 +170,8 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
             if (call.request.httpMethod == HttpMethod.Get && path.startsWith("/api/v1")) {
                 val status = call.response.status()
                 if (status == null || status.isSuccess()) {
-                    val cache = if (path.startsWith("/api/v1/versions")) "public, max-age=3600"
-                    else "public, max-age=2592000, immutable"
+                    val cache = if (path == "/api/v1/resources/file") "public, max-age=2592000, immutable"
+                    else "public, max-age=3600"
                     call.response.headers.append(HttpHeaders.CacheControl, cache)
                 }
             }
@@ -202,8 +210,8 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
     routing {
         rateLimit {
             versionRoutes(versionService)
-            searchRoutes(searchService, appConfig)
-            diffRoutes(diffService)
+            searchRoutes(searchService, versionService, appConfig)
+            diffRoutes(diffService, versionService)
             translationRoutes(translationService)
             bytecodeRoutes(bytecodeService)
             compareRoutes(compareService)
@@ -220,7 +228,16 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
         get("/") {
             call.respondText("MappingLens API. See /docs for Swagger UI, /openapi.json for spec.")
         }
-        get("/health") { call.respondText("ok") }
+        get("/health") {
+            val health = runCatching {
+                SearchIndex.openReadOnly(appConfig.databasePath).close()
+                versionService.health()
+            }
+            health.fold(
+                { call.respond(it) },
+                { call.respond(HttpStatusCode.ServiceUnavailable, ApiError("unhealthy", it.message ?: "Index not readable", 503)) },
+            )
+        }
         get("/openapi.json") {
             call.respondText(openApiJson(), ContentType.Application.Json)
         }
@@ -232,6 +249,19 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
             swaggerUI(path = "docs", swaggerFile = "openapi/mappinglens-api.yaml")
         }
     }
+}
+
+/**
+ * The address the rate limit counts a request under. A proxy in front of the server passes the
+ * client on in `X-Real-IP`, as docker/nginx.conf does. The header is read from a private peer alone,
+ * because a client on the internet could otherwise name a new address with every request.
+ */
+private fun clientAddress(call: ApplicationCall): String {
+    val peer = call.request.origin.remoteAddress
+    val proxied = call.request.header("X-Real-IP") ?: return peer
+    // The engine reports the address of the socket, so this looks no name up.
+    val address = InetAddress.getByName(peer)
+    return if (address.isLoopbackAddress || address.isSiteLocalAddress) proxied else peer
 }
 
 private fun resourceText(path: String): String = checkNotNull(

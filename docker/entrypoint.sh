@@ -109,9 +109,27 @@ serve_start() {
 		log "no index at $MAPPINGLENS_DB_PATH, serve starts after the first index build"
 		return
 	fi
-	java $SERVE_JAVA_OPTS -jar "$JAR" serve -config="$CONF" &
+	serve_loop &
 	serve_pid=$!
-	log "serve runs as pid $serve_pid on port $PORT"
+	# The health check of the image answers for serve once this file exists.
+	touch /tmp/serve.started
+	log "serve runs under pid $serve_pid on port $PORT"
+}
+
+# Runs serve and starts it again when it exits. A cycle can last hours, so a server that died would
+# otherwise stay down until the end of it. A TERM to this loop stops serve as well.
+serve_loop() {
+	java_pid=
+	trap '[ -n "$java_pid" ] && kill "$java_pid" 2>/dev/null && wait "$java_pid" 2>/dev/null; exit 0' INT TERM
+	while true; do
+		# A server that ran out of memory keeps its port open and answers with errors, so it exits.
+		java -XX:+ExitOnOutOfMemoryError $SERVE_JAVA_OPTS -jar "$JAR" serve -config="$CONF" &
+		java_pid=$!
+		wait "$java_pid"
+		log "serve exited with code $?, starting it again in 5s"
+		java_pid=
+		sleep 5
+	done
 }
 
 # The server memoizes per-version counts and resolved jar paths, so a rebuilt index becomes
@@ -181,7 +199,8 @@ mapping_versions() {
 
 # The only step that indexes. A build writes files into the store, and this compares the store
 # against the snapshot of the last successful index, so what reaches the index never depends on the
-# exit code of a build or on the container staying up between the two.
+# exit code of a build or on the container staying up between the two. The index command exits with
+# an error when a version failed. The snapshot then stays as it was, so the next cycle tries again.
 sync_index() {
 	store_state > /tmp/store.now
 	if [ ! -s /tmp/store.now ]; then
@@ -194,6 +213,7 @@ sync_index() {
 	# Versions whose mapping files are new since the last successful index. Without a snapshot every
 	# version is new, and the plain run below already covers all of them, so the forced run is left
 	# out rather than given a command line of a thousand version names.
+	complete=true
 	changed=
 	[ -f "$STATE/store.files" ] && changed=$(comm -13 "$STATE/store.files" /tmp/store.now | mapping_versions)
 
@@ -202,14 +222,20 @@ sync_index() {
 	# never see that version again, and until now nothing else looked at it either.
 	if [ -n "$changed" ]; then
 		log "changed in the store: $(printf '%s' "$changed" | paste -sd' ' -)"
-		reindex_versions "$changed" || return 1
+		reindex_versions "$changed" || complete=false
 	fi
 	# Then the plain run, which adds every version the database still lacks. It is the net under an
 	# index run that died halfway and under a deleted database, neither of which shows up as a change
 	# in the store.
-	reindex || return 1
+	reindex || complete=false
 
-	cp /tmp/store.now "$STATE/store.files"
+	if [ "$complete" = true ]; then
+		cp /tmp/store.now "$STATE/store.files"
+	else
+		log "index run incomplete, retrying next cycle"
+	fi
+	# The versions that did not fail are in the index, so serve restarts either way.
+	return 0
 }
 
 # The resource explorer, which reads a clone of misode/mcmeta. MCMETA_BRANCHES names the branches

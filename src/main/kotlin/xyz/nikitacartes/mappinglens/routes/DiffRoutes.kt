@@ -2,12 +2,13 @@ package xyz.nikitacartes.mappinglens.routes
 
 import xyz.nikitacartes.mappinglens.model.ApiError
 import xyz.nikitacartes.mappinglens.service.DiffService
+import xyz.nikitacartes.mappinglens.service.VersionService
 import io.ktor.http.*
 import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 
-fun Route.diffRoutes(diffService: DiffService) {
+fun Route.diffRoutes(diffService: DiffService, versionService: VersionService) {
     get("/api/v1/diff") {
         val (from, to) = call.versionPair() ?: return@get
         val namespace = call.request.queryParameters["namespace"] ?: "mojmap"
@@ -29,6 +30,7 @@ fun Route.diffRoutes(diffService: DiffService) {
         if (classes.size > 25) {
             call.respond(HttpStatusCode.BadRequest, ApiError("invalid_query", "At most 25 'class' parameters per request", 400)); return@get
         }
+        if (!call.versionsKnown(versionService, from, to)) return@get
         if (classes.size == 1) {
             call.respond(diffService.diffClass(from, to, namespace, classes.single(), type, changeType, limit, includeSynthetic)); return@get
         }
@@ -41,6 +43,7 @@ fun Route.diffRoutes(diffService: DiffService) {
         val (from, to) = call.versionPair() ?: return@get
         val namespace = call.request.queryParameters["namespace"] ?: "mojmap"
         if (!call.ensureOneOf("namespace", namespace, setOf("yarn", "mojmap"))) return@get
+        if (!call.sourcesComparable(versionService, from, to, namespace)) return@get
         val path = call.request.queryParameters["file"] ?: call.request.queryParameters["path"]
         val format = call.request.queryParameters["format"] ?: "json"
         if (!call.ensureOneOf("format", format, setOf("json", "patch", "git"))) return@get
@@ -59,6 +62,7 @@ fun Route.diffRoutes(diffService: DiffService) {
         val (from, to) = call.versionPair() ?: return@get
         val namespace = call.request.queryParameters["namespace"] ?: "mojmap"
         if (!call.ensureOneOf("namespace", namespace, setOf("yarn", "mojmap"))) return@get
+        if (!call.sourcesComparable(versionService, from, to, namespace)) return@get
         val path = call.request.queryParameters["file"] ?: call.request.queryParameters["path"]
         val function = call.request.queryParameters["function"]
         val context = call.intQuery("context", 3, 0, 20) ?: return@get
@@ -73,4 +77,23 @@ fun Route.diffRoutes(diffService: DiffService) {
             call.respondText(patch.patch, ContentType.parse("text/x-diff"))
         }
     }
+}
+
+/**
+ * False after answering 404 or 422. The source files are compared by path in one namespace, so a
+ * version without that namespace would report every file of the other version as added.
+ */
+private suspend fun ApplicationCall.sourcesComparable(
+    versionService: VersionService,
+    from: String,
+    to: String,
+    namespace: String,
+): Boolean {
+    if (!versionsKnown(versionService, from, to)) return false
+    val without = listOf(from, to).firstOrNull { version ->
+        val info = versionService.getVersion(version)
+        (if (namespace == "yarn") info?.hasYarn else info?.hasMojmap) != true
+    } ?: return true
+    respond(HttpStatusCode.UnprocessableEntity, ApiError("namespace_unavailable", "Version $without has no $namespace mappings", 422))
+    return false
 }

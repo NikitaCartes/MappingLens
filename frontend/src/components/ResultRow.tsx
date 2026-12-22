@@ -1,4 +1,5 @@
-import type { ClassNames, SearchResultEntry } from "../types";
+import type { Reveal } from "../tabs";
+import type { ClassNames, SearchResultEntry, SourceNamespace } from "../types";
 import { NAMESPACES, namespaceValue, optimumNamespace, readableName } from "../util";
 import { useOpenClass } from "../openClass";
 import { Copyable } from "./Copyable";
@@ -18,6 +19,23 @@ function ownerNames(entry: SearchResultEntry): ClassNames | null {
   return names.yarn || names.mojmap || names.intermediary || names.obfuscated ? names : null;
 }
 
+/** The declaration the result names. A top-level class opens at the start of its file instead. */
+function revealOf(entry: SearchResultEntry, owner: ClassNames): Reveal | undefined {
+  const targets: Reveal["targets"] = {};
+  for (const ns of ["yarn", "mojmap"] as SourceNamespace[]) {
+    const className = owner[ns];
+    if (!className) continue;
+    if (entry.type === "class") {
+      if (className.includes("$")) targets[ns] = { className };
+      continue;
+    }
+    const name = entry[ns]?.split("#")[1];
+    const descriptor = (ns === "yarn" ? entry.yarnDescriptor : entry.mojmapDescriptor) ?? "";
+    if (name) targets[ns] = { className, member: { type: entry.type, name, descriptor } };
+  }
+  return Object.keys(targets).length ? { targets } : undefined;
+}
+
 export function ResultRow({ entry }: { entry: SearchResultEntry }) {
   const openClass = useOpenClass();
   const best = optimumNamespace(entry);
@@ -34,7 +52,7 @@ export function ResultRow({ entry }: { entry: SearchResultEntry }) {
             type="button"
             className="result-name result-open"
             title="Open class source"
-            onClick={() => openClass({ names })}
+            onClick={() => openClass({ names, reveal: revealOf(entry, names) })}
           >
             {heading}
           </button>

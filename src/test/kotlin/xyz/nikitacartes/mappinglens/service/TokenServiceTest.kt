@@ -1,6 +1,5 @@
 package xyz.nikitacartes.mappinglens.service
 
-import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import xyz.nikitacartes.mappinglens.model.SourceToken
 import kotlin.test.Test
@@ -28,7 +27,7 @@ class TokenServiceTest {
 
     // Resolved against the JDK only (Foo itself is resolved from the same compilation unit).
     private val tokens: List<SourceToken> =
-        TokenService.tokensFor(source, JavaSymbolSolver(ReflectionTypeSolver()))
+        TokenService.tokensFor(source, ReflectionTypeSolver())
 
     private fun find(type: String, name: String?, className: String): SourceToken? =
         tokens.firstOrNull { it.type == type && it.name == name && it.className == className }

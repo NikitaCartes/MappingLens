@@ -7,6 +7,7 @@ import xyz.nikitacartes.mappinglens.model.DiffEntryItem
 import xyz.nikitacartes.mappinglens.model.DiffResponse
 import xyz.nikitacartes.mappinglens.routes.diffRoutes
 import xyz.nikitacartes.mappinglens.service.DiffService
+import xyz.nikitacartes.mappinglens.service.VersionService
 import io.ktor.client.call.body
 import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.get
@@ -50,7 +51,7 @@ class RealDiffKeyTest {
 
     private fun Application.installRoutes() {
         install(ServerCN) { json(Json { ignoreUnknownKeys = true }) }
-        routing { diffRoutes(DiffService(db)) }
+        routing { diffRoutes(DiffService(db), VersionService(db)) }
     }
 
     private fun ApplicationTestBuilder.jsonClient() = createClient {

@@ -151,10 +151,13 @@ class ResourceIndexerTest {
 
         val clone = tmp.resolve("mcmeta")
         git(tmp, "clone", "--no-checkout", "--single-branch", "--branch", "assets", upstream.toString(), clone.toString())
+        val databasePath = tmp.resolve("idx.db").toString()
+        ResourceIndexer(clone.toString(), databasePath, fts = "none").run()
+
         commit(upstream, "1.1", "2020-02-01T00:00:00+00:00") { write(upstream, "a.txt", "alpha2") }
         git(clone, "fetch", "origin")
-
-        val databasePath = tmp.resolve("idx.db").toString()
+        // The rest of a build that stopped halfway must not reach the new one.
+        Files.writeString(tmp.resolve("${ResourceIndex.path(databasePath).fileName}.tmp"), "not a database")
         ResourceIndexer(clone.toString(), databasePath, fts = "none").run()
 
         requireNotNull(ResourceIndex.openReadOnly(databasePath)) { "index was not written" }.use { conn ->

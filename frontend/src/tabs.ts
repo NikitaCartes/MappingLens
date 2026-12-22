@@ -1,4 +1,14 @@
+import type { Target } from "./tokens";
 import type { ClassNames, SourceNamespace } from "./types";
+
+/** Where to put the cursor once the class is loaded. A new object moves the cursor again. */
+export interface Reveal {
+  line?: number;
+  /** The declaration to show, spelled in each namespace the tab can be in. */
+  targets?: Partial<Record<SourceNamespace, Target>>;
+  /** Show the first use of this target inside that declaration instead. */
+  use?: Target;
+}
 
 export interface CodeTab {
   kind: "code";
@@ -6,26 +16,23 @@ export interface CodeTab {
   version: string;
   names: ClassNames;
   namespace: SourceNamespace;
+  bytecode?: boolean;
+  reveal?: Reveal;
 }
 
-export interface HierarchyTab {
-  kind: "hierarchy";
+export type ViewKind = "hierarchy" | "references" | "history" | "validate";
+export const VIEW_KINDS: ViewKind[] = ["hierarchy", "references", "history", "validate"];
+
+/** A tab that answers one question about a class or a member. */
+export interface ViewTab {
+  kind: ViewKind;
   key: string;
   version: string;
-  className: string;
+  target: Target;
   namespace: SourceNamespace;
 }
 
-export interface ReferencesTab {
-  kind: "references";
-  key: string;
-  version: string;
-  query: string; // class or class:name:descriptor
-  title: string; // human-readable target for the tab label
-  namespace: SourceNamespace;
-}
-
-export type Tab = CodeTab | HierarchyTab | ReferencesTab;
+export type Tab = CodeTab | ViewTab;
 
 /** Pick a class's name in a namespace, falling back through the others when absent. */
 export function nameIn(names: ClassNames, ns: SourceNamespace): string | null {
@@ -44,4 +51,9 @@ export function nameIn(names: ClassNames, ns: SourceNamespace): string | null {
 export function classKey(version: string, names: ClassNames): string {
   const id = names.intermediary ?? names.obfuscated ?? names.yarn ?? names.mojmap ?? "?";
   return `${version} ${id}`;
+}
+
+/** Whether two sets of names, of which one can be incomplete, belong to one class of one version. */
+export function sameClass(a: ClassNames, b: ClassNames): boolean {
+  return (["mojmap", "yarn", "intermediary"] as const).some((ns) => !!a[ns] && a[ns] === b[ns]);
 }

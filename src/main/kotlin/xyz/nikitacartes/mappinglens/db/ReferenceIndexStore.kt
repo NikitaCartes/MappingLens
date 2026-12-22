@@ -77,6 +77,7 @@ object ReferenceIndexStore {
                         "version TEXT, ns TEXT, PRIMARY KEY(version, ns)) WITHOUT ROWID;"
                 )
             }
+            JarStamps.addColumn(this, JarStamps.REFERENCES)
             autoCommit = false
         }
     }
@@ -106,6 +107,17 @@ object ReferenceIndexStore {
         }
         conn.prepareStatement("INSERT OR REPLACE INTO refs_built(version, ns) VALUES (?, ?)").use { ps ->
             ps.setString(1, version); ps.setString(2, namespace); ps.executeUpdate()
+        }
+    }
+
+    /** Unmarks one (version, namespace). The server scans the jar for it until the next build. */
+    fun forget(databasePath: String, version: String, namespace: String) {
+        if (!exists(databasePath)) return
+        openWritable(databasePath).use { conn ->
+            conn.prepareStatement("DELETE FROM refs_built WHERE version = ? AND ns = ?").use { ps ->
+                ps.setString(1, version); ps.setString(2, namespace); ps.executeUpdate()
+            }
+            conn.commit()
         }
     }
 
