@@ -3,6 +3,13 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [13.5]
+
+### Fixed
+- The resource explorer indexes the fetched mcmeta branches. Before, the first branch of
+  `MCMETA_BRANCHES` (`assets` by default) stayed at the commit of the first clone, so newer
+  versions had no textures, models, sounds or language files.
+
 ## [13.4]
 
 ### Added

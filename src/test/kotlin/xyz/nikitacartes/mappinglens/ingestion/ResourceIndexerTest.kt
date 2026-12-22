@@ -143,6 +143,29 @@ class ResourceIndexerTest {
         )
     }
 
+    @Test
+    fun `a fetch of the clone brings new versions into the index`(@TempDir tmp: Path) {
+        val upstream = tmp.resolve("upstream").createDirectories()
+        git(upstream, "init", "-b", "assets")
+        commit(upstream, "1.0", "2020-01-01T00:00:00+00:00") { write(upstream, "a.txt", "alpha") }
+
+        val clone = tmp.resolve("mcmeta")
+        git(tmp, "clone", "--no-checkout", "--single-branch", "--branch", "assets", upstream.toString(), clone.toString())
+        commit(upstream, "1.1", "2020-02-01T00:00:00+00:00") { write(upstream, "a.txt", "alpha2") }
+        git(clone, "fetch", "origin")
+
+        val databasePath = tmp.resolve("idx.db").toString()
+        ResourceIndexer(clone.toString(), databasePath, fts = "none").run()
+
+        requireNotNull(ResourceIndex.openReadOnly(databasePath)) { "index was not written" }.use { conn ->
+            assertEquals(
+                listOf("1.0", "1.1"),
+                conn.rows("SELECT mcmeta_id FROM versions ORDER BY ord") { it.getString(1) },
+                "the fetched commit is indexed, although the local branch did not move",
+            )
+        }
+    }
+
     /** The (from_ord, to_ord) pairs of one path, oldest first. */
     private fun runsOf(conn: Connection, path: String): List<Pair<Int, Int>> = conn.rows(
         "SELECT r.from_ord, r.to_ord FROM paths p JOIN runs r ON r.path_id = p.path_id " +

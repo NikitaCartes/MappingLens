@@ -25,12 +25,17 @@ class ResourceRepository(private val repoRoot: Path) {
     fun isGitRepo(): Boolean = repoRoot.exists() &&
         runGitText("rev-parse", "--git-dir")?.isNotBlank() == true
 
-    /** The branches of [names] this clone holds, as full ref names keyed by branch name. */
+    /**
+     * The branches of [names] this clone holds, as full ref names keyed by branch name.
+     *
+     * The remote branch comes first. `git fetch` moves `origin/<name>` only, and the local branch
+     * that `git clone` creates stays at the commit of the clone.
+     */
     fun resolveBranches(names: List<String>): Map<String, String> {
         val refs = runGitText("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes/origin")
             ?.lineSequence()?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet().orEmpty()
         return names.mapNotNull { name ->
-            val ref = listOf("refs/heads/$name", "refs/remotes/origin/$name").firstOrNull { it in refs }
+            val ref = listOf("refs/remotes/origin/$name", "refs/heads/$name").firstOrNull { it in refs }
             ref?.let { name to it }
         }.toMap()
     }
