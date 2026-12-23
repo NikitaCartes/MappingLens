@@ -41,9 +41,9 @@ fun Route.existsRoutes(existsService: ExistsService, versionService: VersionServ
             ?: run { call.respond(HttpStatusCode.NotFound, ApiError("version_not_found", "Unknown version in 'from'/'to'", 404)); return@post }
         // A version without a jar in this namespace keeps its place in the answer, so one such version
         // does not hide the others.
-        val responses = versions.map { v ->
+        val responses = versions.parallelStream().map { v ->
             existsService.exists(v, body.namespace, body.members) ?: ExistsResponse(v, body.namespace, emptyList(), reason = "no-jar")
-        }
+        }.toList()
         if (responses.all { it.reason != null }) {
             call.respond(HttpStatusCode.NotFound, ApiError("not_found", "No named jar for any version of the range (${body.namespace})", 404)); return@post
         }

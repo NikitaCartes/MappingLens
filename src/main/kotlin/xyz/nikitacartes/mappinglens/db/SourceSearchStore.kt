@@ -56,6 +56,7 @@ object SourceSearchStore {
             createStatement().use { st ->
                 st.execute("PRAGMA journal_mode=WAL;")
                 st.execute("PRAGMA synchronous=NORMAL;")
+                st.execute("PRAGMA cache_size=-65536;")       // 64 MiB
                 st.execute("PRAGMA temp_store=MEMORY;")
                 for (ns in AppConfig.ALL_MAPPINGS) {
                     st.execute("CREATE TABLE IF NOT EXISTS ${ns}_texts(id INTEGER PRIMARY KEY, path TEXT, hash TEXT, UNIQUE(path, hash));")

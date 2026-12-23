@@ -55,7 +55,7 @@ class BodyHashService(private val config: AppConfig, private val db: Database) {
     ): BodyHashResponse {
         val targets = queries.map { Target(it) }
         // Version by version, because the jar is opened once and answers every query in it.
-        val perVersion = versions.map { it to hashesIn(it, namespace, normalize, targets) }
+        val perVersion = versions.parallelStream().map { it to hashesIn(it, namespace, normalize, targets) }.toList()
         return BodyHashResponse(
             namespace, normalize,
             targets.mapIndexed { i, target -> BodyHashEntry(target.query, collapse(perVersion.map { it.first to it.second[i] })) },

@@ -14,6 +14,7 @@ import java.sql.DriverManager
 import kotlin.test.assertEquals
 import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class ReadOnlyIndexTest {
@@ -71,6 +72,8 @@ class ReadOnlyIndexTest {
                 st.execute("DROP INDEX methods_stable_ident;")
                 st.execute("ALTER TABLE methods DROP COLUMN stable_desc;")
                 st.execute("ALTER TABLE versions DROP COLUMN variant_of;")
+                st.execute("DROP INDEX classes_mojmap_name_version_id;")
+                st.execute("CREATE INDEX classes_mojmap_name ON classes(mojmap_name);")
             }
         }
 
@@ -82,6 +85,11 @@ class ReadOnlyIndexTest {
                 st.executeQuery("SELECT variant_of FROM versions").close()
                 st.executeQuery("SELECT 1 FROM sqlite_master WHERE name = 'methods_stable_ident'").use { rs ->
                     assertTrue(rs.next(), "the identity index comes back with the column")
+                }
+                st.executeQuery("SELECT name FROM sqlite_master WHERE name LIKE 'classes_mojmap_name%'").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("classes_mojmap_name_version_id", rs.getString(1), "the index holds the version as well")
+                    assertFalse(rs.next(), "the index of the name alone is gone")
                 }
             }
         }

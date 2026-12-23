@@ -215,7 +215,8 @@ with errors. The `HEALTHCHECK` of the image reads `/health` once `serve` has sta
 counts as healthy during the first index build.
 
 An update of the image runs `index` once. When the row format changed, that run reads every version
-again, which takes about an hour. `serve` answers from the old rows meanwhile.
+again. That took two hours for 555 versions with 13.8, and the indexer of 13.9 is about 3.5 times as
+fast. `serve` answers from the old rows meanwhile.
 
 Every version is compared, not only recent ones. When no mapping repository has moved and the set
 of unbuildable versions has not changed, the GitCraft run is skipped.
@@ -664,8 +665,7 @@ which a new yarn build causes:
   path, by content hash, and a contentless FTS5 table with their words. Most files stay the same from
   one version to the next, so a text is indexed once. The `source_files` table of the main index tells
   which versions hold the text. The matching lines come from the decompiled jar. Ten versions take 73
-  MB, and all versions take about 0.8 GB by estimate. With ten versions, a search takes 40 to 110 ms,
-  and up to 3 seconds for a phrase that thousands of files hold.
+  MB, and all versions take about 0.8 GB by estimate. With ten versions, a search takes 30 to 340 ms.
 - **`mappinglens-refs.db`** holds one row for each class of each (version, namespace): who
   references each of its members, deflated. Without it the server scans a version's whole named jar
   on the first question about that version, at 0.4 to 0.8s and 34 to 61 MB. A row costs 0.7ms cold and

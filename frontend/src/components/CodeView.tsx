@@ -182,6 +182,9 @@ export function CodeView({ tab, active, onChange }: Props) {
     const line = reveal.line ?? token?.startLine;
     if (!line) return;
     revealed.current = reveal;
+    // A new editor does not know its height yet. It would then put the line at the top edge, where the
+    // sticky lines cover it.
+    codeEditor.layout();
     codeEditor.setPosition({ lineNumber: line, column: token?.startColumn ?? 1 });
     codeEditor.revealLineInCenter(line);
     codeEditor.focus();

@@ -81,6 +81,15 @@ object DatabaseFactory {
         val db = Database.connect(
             url = jdbcUrl,
             driver = "org.sqlite.JDBC",
+            // These two belong to a connection and not to the file. With the default cache of 2 MB,
+            // SQLite writes index pages out and reads them again within one transaction, and the
+            // inserts of a version take three times as long.
+            setupConnection = { conn ->
+                conn.createStatement().use { st ->
+                    st.execute("PRAGMA synchronous=NORMAL;")
+                    st.execute("PRAGMA cache_size=-262144;")   // 256 MiB
+                }
+            },
         )
         // Better defaults for SQLite
         transaction(db) {
@@ -100,6 +109,14 @@ object DatabaseFactory {
             // an index built before that carries a table nothing reads: 14.9 GB of a 37.8 GB index.
             // Dropping it frees the pages; VACUUM returns them to the file system.
             exec("DROP TABLE IF EXISTS search_index;")
+
+            // A class by its name, in one version and in all of them. The index of an earlier release
+            // held the name alone, so a lookup in one version read a row for each version that has a
+            // class of that name. The change took 15 seconds over 555 versions on a desktop computer.
+            listOf("obf_name", "intermediary_name", "yarn_name", "mojmap_name").forEach { name ->
+                exec("CREATE INDEX IF NOT EXISTS classes_${name}_version_id ON classes($name, version_id);")
+                exec("DROP INDEX IF EXISTS classes_$name;")
+            }
 
             // The cross-version identity of a member, spelled exactly as the diff spells it: the
             // stable name (the intermediary name, or the display name where the tiny files leave it

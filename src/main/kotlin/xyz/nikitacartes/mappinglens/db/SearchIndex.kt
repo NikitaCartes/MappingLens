@@ -71,6 +71,7 @@ object SearchIndex {
             createStatement().use { st ->
                 st.execute("PRAGMA journal_mode=WAL;")
                 st.execute("PRAGMA synchronous=NORMAL;")
+                st.execute("PRAGMA cache_size=-65536;")       // 64 MiB
                 st.execute("PRAGMA temp_store=MEMORY;")
             }
             autoCommit = false

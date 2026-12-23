@@ -18,6 +18,10 @@ import org.slf4j.LoggerFactory
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.Instant
+import java.util.concurrent.Callable
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import xyz.nikitacartes.mappinglens.service.Descriptors
 
 /**
@@ -83,9 +87,9 @@ class IngestPipeline(private val config: AppConfig) {
         val failed = mutableListOf<String>()
         SearchIndex.openWritable(config.databasePath).use { search ->
             SourceSearchStore.openWritable(config.databasePath).use { sources ->
-                for (version in targets) {
+                readAhead(targets, ::read) { version, data ->
                     try {
-                        ingestVersion(version, rankOf[version], variantBase(version, known), search, sources)
+                        ingestVersion(version, data.getOrThrow(), rankOf[version], variantBase(version, known), search, sources)
                     } catch (e: Exception) {
                         search.rollback()
                         sources.rollback()
@@ -102,6 +106,39 @@ class IngestPipeline(private val config: AppConfig) {
         val declarationStamps = buildDeclarationIndex(declarations, forced)
         buildReferenceIndex(references, forced, declarationStamps)
         return failed
+    }
+
+    /**
+     * Reads [items] on other threads and hands each result to [use] in the order of the list. No more
+     * than [READERS] results wait, because one of them can hold every source file of a version.
+     */
+    private fun <T, R> readAhead(items: List<T>, read: (T) -> R, use: (T, Result<R>) -> Unit) {
+        val pool = Executors.newFixedThreadPool(READERS)
+        try {
+            val waiting = ArrayDeque<Future<Result<R>>>()
+            val rest = items.iterator()
+            for (item in items) {
+                while (waiting.size < READERS && rest.hasNext()) {
+                    val next = rest.next()
+                    waiting += pool.submit(Callable { runCatching { read(next) } })
+                }
+                use(item, waiting.removeFirst().get())
+            }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
+
+    /** Runs [side] on another thread next to [main], and waits for it even when [main] fails. */
+    private fun <T> alongside(side: () -> Unit, main: () -> T): T {
+        val future = CompletableFuture.runAsync(side)
+        val result = try {
+            main()
+        } finally {
+            future.handle { _, _ -> }.join()
+        }
+        future.join()
+        return result
     }
 
     /**
@@ -148,9 +185,9 @@ class IngestPipeline(private val config: AppConfig) {
             log.info("Reading the declarations of {} version/namespace pairs", todo.size)
             val started = System.currentTimeMillis()
             var built = 0
-            todo.forEach { (pair, jar) ->
+            readAhead(todo, { (_, jar) -> DeclarationIndexStore.scan(jar.toFile()) }) { (pair, jar), scan ->
                 val (version, namespace) = pair
-                val classes = DeclarationIndexStore.scan(jar.toFile())
+                val classes = scan.getOrThrow()
                 val unstamped = pair in stamps && stamps[pair] == null
                 if (!unstamped || !DeclarationIndexStore.holds(conn, version, namespace, classes)) {
                     // The references came from the same old jar. They are unmarked first, so a run that
@@ -195,12 +232,15 @@ class IngestPipeline(private val config: AppConfig) {
             log.info("Reading the references of {} version/namespace pairs", todo.size)
             val started = System.currentTimeMillis()
             var built = 0
-            todo.forEach { (pair, jar) ->
-                val (version, namespace) = pair
+            readAhead(todo, { (pair, jar) ->
                 val stamp = JarStamps.of(jar)
-                val current = version !in forced && pair in stamps && stamps[pair] == null && declarationStamps[pair] == stamp
-                if (!current) {
-                    ReferenceIndexStore.write(conn, version, namespace, ReferenceService.scanJar(jar.toFile()))
+                val current = pair.first !in forced && pair in stamps && stamps[pair] == null && declarationStamps[pair] == stamp
+                stamp to if (current) null else ReferenceService.scanJar(jar.toFile())
+            }) { (pair, _), scan ->
+                val (version, namespace) = pair
+                val (stamp, index) = scan.getOrThrow()
+                if (index != null) {
+                    ReferenceIndexStore.write(conn, version, namespace, index)
                     built++
                     log.debug("  references of {} ({}) built", version, namespace)
                 }
@@ -354,30 +394,47 @@ class IngestPipeline(private val config: AppConfig) {
     private fun variantBase(version: String, known: Set<String>): String? =
         version.removeSuffix("_unobfuscated").takeIf { it != version && it in known }
 
+    /** What the files of one version hold. Reading them needs no database, so it runs ahead of the writes. */
+    private class VersionData(
+        val src: GitCraftStore.VersionSources,
+        val inputs: Set<String>,
+        val classes: List<UnifiedClassEntry>,
+        val game: GitCraftStore.GameInfo?,
+        /** The source files of each namespace, or null where the scan failed. */
+        val sources: Map<String, List<SourceFileInfo>?>,
+    )
+
+    private fun read(version: String): VersionData {
+        val src = store.resolve(version)
+        // Listed before they are read, so a file that lands in between counts as new next time.
+        val inputs = store.inputs(version)
+        if (!src.hasAny) return VersionData(src, inputs, emptyList(), null, emptyMap())
+        return VersionData(src, inputs, store.parseUnified(version), store.gameInfo(version), readSources(version))
+    }
+
     private fun ingestVersion(
         version: String,
+        data: VersionData,
         sortRank: Int?,
         variantBase: String?,
         search: java.sql.Connection,
         sources: java.sql.Connection,
     ) {
-        val src = store.resolve(version)
+        val src = data.src
         if (!src.hasAny) {
             log.warn("Skipping {} (no resolvable mappings)", version)
             return
         }
 
         log.info("Indexing {}", version)
-        // Listed before they are read, so a file that lands in between counts as new next time.
-        val inputFiles = store.inputs(version)
-        val unified = store.parseUnified(version)
+        val unified = data.classes
         log.info("  unified classes: {}", unified.size)
 
         val meta = src.meta
         val now = Instant.now().toString()
         val classifiedType = meta?.releaseType ?: classifyReleaseType(version)
         val release = meta?.releaseTime
-        val game = store.gameInfo(version)
+        val game = data.game
 
         val existingId = transaction {
             VersionTable.selectAll().where { VersionTable.versionId eq version }
@@ -409,105 +466,139 @@ class IngestPipeline(private val config: AppConfig) {
             row[VersionTable.inputs] = null
         }
 
-        transaction {
-            // Replace existing data (idempotent re-index)
-            val versionRowId = if (existingId != null) {
-                MethodTable.deleteWhere { MethodTable.versionId eq existingId }
-                FieldTable.deleteWhere { FieldTable.versionId eq existingId }
-                ClassTable.deleteWhere { ClassTable.versionId eq existingId }
-                SourceFileTable.deleteWhere { SourceFileTable.versionId eq existingId }
-                VersionTable.update({ VersionTable.id eq existingId }) { describe(it) }
-                existingId
-            } else {
-                VersionTable.insertAndGetId {
-                    it[versionId] = version
-                    describe(it)
-                }.value
-            }
-
-            // The names go to the search index, which is a file of its own, so writing them is not
-            // part of this transaction. A version that fails part-way through leaves a search table
-            // that does not match its rows; re-indexing that version drops and rebuilds the table.
-            SearchIndex.createTable(search, versionRowId)
-
-            // Insert classes (and capture generated ids in order)
-            val classIds = ArrayList<Int>(unified.size)
-            // Batch insert classes
-            ClassTable.batchInsert(unified, shouldReturnGeneratedValues = true) { cls ->
-                this[ClassTable.versionId] = versionRowId
-                this[ClassTable.obfName] = cls.obfName
-                this[ClassTable.intermediaryName] = cls.intermediaryName
-                this[ClassTable.yarnName] = cls.yarnName
-                this[ClassTable.mojmapName] = cls.mojmapName
-                this[ClassTable.presence] = cls.presence
-                this[ClassTable.access] = cls.access
-                val nameForPath = cls.yarnName ?: cls.mojmapName ?: cls.intermediaryName
-                this[ClassTable.packagePath] = Names.packagePath(nameForPath)
-                this[ClassTable.simpleName] = Names.simpleName(nameForPath)
-            }.forEach { classIds += it[ClassTable.id].value }
-
-            // Class identity by official name, the same choice the member names make: intermediary
-            // first, mojmap where a version carries none. [stableDesc] is built through this map.
-            val stableClassName = HashMap<String, String>(unified.size)
-            unified.forEach { cls ->
-                val obf = cls.obfName ?: return@forEach
-                val stable = cls.intermediaryName ?: cls.mojmapName ?: return@forEach
-                stableClassName[obf] = stable
-            }
-            fun stableDesc(obfDesc: String?): String? =
-                obfDesc?.let { desc -> Descriptors.mapTypes(desc) { stableClassName[it] } }
-
-            // Methods + Fields
-            unified.forEachIndexed { idx, cls ->
-                val classRowId = classIds[idx]
-                if (cls.methods.isNotEmpty()) {
-                    val methodIds = MethodTable.batchInsert(cls.methods, shouldReturnGeneratedValues = true) { m ->
-                        this[MethodTable.classId] = classRowId
-                        this[MethodTable.versionId] = versionRowId
-                        this[MethodTable.obfName] = m.obfName
-                        this[MethodTable.obfDesc] = m.obfDesc
-                        this[MethodTable.intermediaryName] = m.intermediaryName
-                        this[MethodTable.intermediaryDesc] = m.intermediaryDesc
-                        this[MethodTable.stableDesc] = stableDesc(m.obfDesc)
-                        this[MethodTable.yarnName] = m.yarnName
-                        this[MethodTable.mojmapName] = m.mojmapName
-                        this[MethodTable.simpleName] = m.yarnName ?: m.mojmapName ?: m.intermediaryName
-                        this[MethodTable.access] = m.access
-                        this[MethodTable.overrides] = m.overrides.takeIf { it }
-                    }.map { it[MethodTable.id].value }
-                    insertMemberFtsBatch(search, versionRowId, cls, cls.methods, methodIds, "method")
+        // The names and the sources are files of their own, so each has a thread to write it.
+        alongside({ data.sources.forEach { (namespace, files) -> if (files != null) SourceSearchStore.add(sources, namespace, files) } }) {
+            val (versionRowId, classIds) = transaction {
+                // Replace existing data (idempotent re-index)
+                val versionRowId = if (existingId != null) {
+                    MethodTable.deleteWhere { MethodTable.versionId eq existingId }
+                    FieldTable.deleteWhere { FieldTable.versionId eq existingId }
+                    ClassTable.deleteWhere { ClassTable.versionId eq existingId }
+                    SourceFileTable.deleteWhere { SourceFileTable.versionId eq existingId }
+                    VersionTable.update({ VersionTable.id eq existingId }) { describe(it) }
+                    existingId
+                } else {
+                    VersionTable.insertAndGetId {
+                        it[versionId] = version
+                        describe(it)
+                    }.value
                 }
-                if (cls.fields.isNotEmpty()) {
-                    val fieldIds = FieldTable.batchInsert(cls.fields, shouldReturnGeneratedValues = true) { f ->
-                        this[FieldTable.classId] = classRowId
-                        this[FieldTable.versionId] = versionRowId
-                        this[FieldTable.obfName] = f.obfName
-                        this[FieldTable.obfDesc] = f.obfDesc
-                        this[FieldTable.intermediaryName] = f.intermediaryName
-                        this[FieldTable.intermediaryDesc] = f.intermediaryDesc
-                        this[FieldTable.stableDesc] = stableDesc(f.obfDesc)
-                        this[FieldTable.yarnName] = f.yarnName
-                        this[FieldTable.mojmapName] = f.mojmapName
-                        this[FieldTable.simpleName] = f.yarnName ?: f.mojmapName ?: f.intermediaryName
-                        this[FieldTable.access] = f.access
-                    }.map { it[FieldTable.id].value }
-                    insertMemberFtsBatch(search, versionRowId, cls, cls.fields, fieldIds, "field")
+
+                // The names go to the search index, which is a file of its own, so writing them is not
+                // part of this transaction. A version that fails part-way through leaves a search table
+                // that does not match its rows; re-indexing that version drops and rebuilds the table.
+                SearchIndex.createTable(search, versionRowId)
+
+                // Insert classes (and capture generated ids in order)
+                val classIds = ArrayList<Int>(unified.size)
+                // Batch insert classes
+                ClassTable.batchInsert(unified, shouldReturnGeneratedValues = true) { cls ->
+                    this[ClassTable.versionId] = versionRowId
+                    this[ClassTable.obfName] = cls.obfName
+                    this[ClassTable.intermediaryName] = cls.intermediaryName
+                    this[ClassTable.yarnName] = cls.yarnName
+                    this[ClassTable.mojmapName] = cls.mojmapName
+                    this[ClassTable.presence] = cls.presence
+                    this[ClassTable.access] = cls.access
+                    val nameForPath = cls.yarnName ?: cls.mojmapName ?: cls.intermediaryName
+                    this[ClassTable.packagePath] = Names.packagePath(nameForPath)
+                    this[ClassTable.simpleName] = Names.simpleName(nameForPath)
+                }.forEach { classIds += it[ClassTable.id].value }
+
+                // Class identity by official name, the same choice the member names make: intermediary
+                // first, mojmap where a version carries none. [stableDesc] is built through this map.
+                val stableClassName = HashMap<String, String>(unified.size)
+                unified.forEach { cls ->
+                    val obf = cls.obfName ?: return@forEach
+                    val stable = cls.intermediaryName ?: cls.mojmapName ?: return@forEach
+                    stableClassName[obf] = stable
                 }
+                fun stableDesc(obfDesc: String?): String? =
+                    obfDesc?.let { desc -> Descriptors.mapTypes(desc) { stableClassName[it] } }
+
+                val conn = TransactionManager.current().connection.connection as java.sql.Connection
+                val methods = memberRows(conn, "methods", unified, classIds) { it.methods }
+                val fields = memberRows(conn, "fields", unified, classIds) { it.fields }
+                // FTS5 writes a segment each time a row id is lower than the one before, so each kind
+                // goes to the search table as a whole.
+                alongside({
+                    insertClassFtsBatch(search, versionRowId, unified, classIds)
+                    insertMemberFtsBatch(search, versionRowId, methods, "method")
+                    insertMemberFtsBatch(search, versionRowId, fields, "field")
+                }) {
+                    insertMembers(conn, "methods", versionRowId, methods, ::stableDesc)
+                    insertMembers(conn, "fields", versionRowId, fields, ::stableDesc)
+                }
+                versionRowId to classIds
             }
 
-            // Class FTS rows
-            insertClassFtsBatch(search, versionRowId, unified, classIds)
+            search.commit()
+
+            // Source files outside the heavy mapping transaction
+            insertSourceFiles(version, versionRowId, data, classIds)
         }
-
-        search.commit()
-
-        // Source files outside the heavy mapping transaction
-        if (indexSourceFiles(version, sources)) {
+        if (data.sources.values.none { it == null }) {
             transaction {
-                VersionTable.update({ VersionTable.versionId eq version }) { it[inputs] = inputFiles.joinToString("\n") }
+                VersionTable.update({ VersionTable.versionId eq version }) { it[inputs] = data.inputs.joinToString("\n") }
             }
         }
         log.info("Done indexing {}", version)
+    }
+
+    /** A member with the row ids of itself and of its class. */
+    private class MemberRow(val id: Int, val classId: Int, val owner: UnifiedClassEntry, val member: UnifiedMemberEntry)
+
+    /**
+     * The methods or the fields of a version, each with the row id that it is going to have. The ids
+     * are given here and not by SQLite, so that the rows and the names can be written at the same time.
+     */
+    private fun memberRows(
+        conn: java.sql.Connection,
+        table: String,
+        classes: List<UnifiedClassEntry>,
+        classIds: List<Int>,
+        members: (UnifiedClassEntry) -> List<UnifiedMemberEntry>,
+    ): List<MemberRow> {
+        // The last id that the table ever had, so an id is not used a second time.
+        var id = conn.createStatement().use { st ->
+            st.executeQuery("SELECT IFNULL(MAX(seq), 0) FROM sqlite_sequence WHERE name = '$table'").use { it.next(); it.getInt(1) }
+        }
+        return classes.flatMapIndexed { idx, cls -> members(cls).map { MemberRow(++id, classIds[idx], cls, it) } }
+    }
+
+    /** One statement serves all [rows]. A batch of Exposed prepares one for each class. */
+    private fun insertMembers(
+        conn: java.sql.Connection,
+        table: String,
+        versionRowId: Int,
+        rows: List<MemberRow>,
+        stableDesc: (String?) -> String?,
+    ) {
+        val isMethod = table == "methods"
+        conn.prepareStatement(
+            "INSERT INTO $table(id, class_id, version_id, obf_name, obf_desc, intermediary_name, intermediary_desc, stable_desc, " +
+                "yarn_name, mojmap_name, simple_name, access${if (isMethod) ", overrides" else ""}) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${if (isMethod) ", ?" else ""})"
+        ).use { ps ->
+            for (row in rows) {
+                val m = row.member
+                ps.setInt(1, row.id)
+                ps.setInt(2, row.classId)
+                ps.setInt(3, versionRowId)
+                ps.setString(4, m.obfName)
+                ps.setString(5, m.obfDesc)
+                ps.setString(6, m.intermediaryName)
+                ps.setString(7, m.intermediaryDesc)
+                ps.setString(8, stableDesc(m.obfDesc))
+                ps.setString(9, m.yarnName)
+                ps.setString(10, m.mojmapName)
+                ps.setString(11, m.yarnName ?: m.mojmapName ?: m.intermediaryName)
+                ps.setObject(12, m.access)
+                if (isMethod) ps.setObject(13, if (m.overrides) 1 else null)
+                ps.addBatch()
+            }
+            ps.executeBatch()
+        }
     }
 
     private fun insertClassFtsBatch(
@@ -534,12 +625,11 @@ class IngestPipeline(private val config: AppConfig) {
     private fun insertMemberFtsBatch(
         search: java.sql.Connection,
         versionRowId: Int,
-        cls: UnifiedClassEntry,
-        members: List<UnifiedMemberEntry>,
-        memberIds: List<Int>,
+        rows: List<MemberRow>,
         elementType: String,
-    ) = SearchIndex.insertRows(search, versionRowId, elementType, memberIds) { idx ->
-        val m = members[idx]
+    ) = SearchIndex.insertRows(search, versionRowId, elementType, rows.map { it.id }) { idx ->
+        val cls = rows[idx].owner
+        val m = rows[idx].member
         SearchIndex.Names(
             yarn = if (m.yarnName != null && cls.yarnName != null) "${cls.yarnName}#${m.yarnName}" else m.yarnName,
             mojmap = if (m.mojmapName != null && cls.mojmapName != null) "${cls.mojmapName}#${m.mojmapName}" else m.mojmapName,
@@ -553,34 +643,28 @@ class IngestPipeline(private val config: AppConfig) {
         )
     }
 
-    /** Returns false when a scan failed, so that the next run reads the version again. */
-    private fun indexSourceFiles(versionId: String, sources: java.sql.Connection): Boolean {
-        var complete = true
-        val sourcePairs = listOf(
-            "yarn" to config.sources.yarnRepo,
-            "mojmap" to config.sources.mojmapRepo,
-        ).filter { (mappingType, _) -> mappingType in config.mappings }
-        for ((mappingType, root) in sourcePairs) {
-            val rootPath = Paths.get(root)
-            val scanner = SourceScanner(rootPath)
-            val files = try {
-                val sourceJar = store.decompiledJar(versionId, mappingType)
-                if (sourceJar != null) SourceScanner.scanJar(sourceJar) else scanner.scan(versionId)
-            } catch (e: Exception) {
-                log.warn("Source scan failed for {} at {}: {}", mappingType, root, e.message)
-                complete = false
-                continue
-            }
-            if (files.isEmpty()) continue
+    /** The source files of each namespace. A scan that failed gives null, so that the next run reads the version again. */
+    private fun readSources(versionId: String): Map<String, List<SourceFileInfo>?> = listOf(
+        "yarn" to config.sources.yarnRepo,
+        "mojmap" to config.sources.mojmapRepo,
+    ).filter { (mappingType, _) -> mappingType in config.mappings }.associate { (mappingType, root) ->
+        mappingType to try {
+            val sourceJar = store.decompiledJar(versionId, mappingType)
+            if (sourceJar != null) SourceScanner.scanJar(sourceJar) else SourceScanner(Paths.get(root)).scan(versionId)
+        } catch (e: Exception) {
+            log.warn("Source scan failed for {} at {}: {}", mappingType, root, e.message)
+            null
+        }
+    }
+
+    private fun insertSourceFiles(versionId: String, versionRowId: Int, data: VersionData, classIds: List<Int>) {
+        for ((mappingType, files) in data.sources) {
+            if (files.isNullOrEmpty()) continue
+            val classIdsByName = data.classes.withIndex()
+                .associate { (idx, cls) -> (if (mappingType == "mojmap") cls.mojmapName else cls.yarnName) to classIds[idx] }
             transaction {
-                val versionRowId = VersionTable.selectAll().where { VersionTable.versionId eq versionId }
-                    .single()[VersionTable.id].value
-                val classNameColumn = if (mappingType == "mojmap") ClassTable.mojmapName else ClassTable.yarnName
-                val classIdsByName = ClassTable.selectAll()
-                    .where { ClassTable.versionId eq versionRowId }
-                    .associate { row -> row[classNameColumn] to row[ClassTable.id].value }
                 files.chunked(2000).forEach { chunk ->
-                    SourceFileTable.batchInsert(chunk, ignore = true) { sf ->
+                    SourceFileTable.batchInsert(chunk, ignore = true, shouldReturnGeneratedValues = false) { sf ->
                         this[SourceFileTable.versionId] = versionRowId
                         this[SourceFileTable.mappingType] = mappingType
                         classIdsByName[sf.classFqn]?.let { this[SourceFileTable.classId] = it }
@@ -589,10 +673,8 @@ class IngestPipeline(private val config: AppConfig) {
                     }
                 }
             }
-            SourceSearchStore.add(sources, mappingType, files)
             log.info("Indexed {} source files ({}) for {}", files.size, mappingType, versionId)
         }
-        return complete
     }
 
     private fun classifyReleaseType(versionId: String): String {
@@ -603,5 +685,10 @@ class IngestPipeline(private val config: AppConfig) {
             Regex("\\d+\\.\\d+(\\.\\d+)?").matches(versionId) -> "release"
             else -> "snapshot"
         }
+    }
+
+    private companion object {
+        /** The threads that read ahead. Each holds the data of one version in memory, so there are few. */
+        val READERS = minOf(4, Runtime.getRuntime().availableProcessors())
     }
 }

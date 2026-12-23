@@ -51,7 +51,7 @@ anchors and `fabric.mod.json` constraints are out of scope.
 `GET /api/v1/search?q={query}&version={version}&type={type}&namespace={namespace}&limit={limit}&offset={offset}&exact={bool}&includeSynthetic={bool}`
 
 - `q` is required. Owner/member forms (`Block#getDefaultState`), simple names (`BlockState`) and dotted
-  names from Java source (`net.minecraft.world.entity.Entity.Pose`) all work.
+  names from Java source (`net.minecraft.core.BlockPos.MutableBlockPos`) all work.
 - An unknown `version` returns `404`.
 - `type`: `class`, `method`, `field`, `all`. `namespace`: `yarn`, `mojmap`, `intermediary`, `all`.
 - `exact=true` is for an exact-name lookup only. Fuzzy or prefix search works better otherwise.

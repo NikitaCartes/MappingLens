@@ -45,10 +45,12 @@ object VersionTable : IntIdTable("versions") {
 
 object ClassTable : IntIdTable("classes") {
     val versionId = reference("version_id", VersionTable).index()
-    val obfName = text("obf_name").nullable().index()
-    val intermediaryName = text("intermediary_name").nullable().index()
-    val yarnName = text("yarn_name").nullable().index()
-    val mojmapName = text("mojmap_name").nullable().index()
+
+    // Each name has an index together with the version; see DatabaseFactory.init.
+    val obfName = text("obf_name").nullable()
+    val intermediaryName = text("intermediary_name").nullable()
+    val yarnName = text("yarn_name").nullable()
+    val mojmapName = text("mojmap_name").nullable()
     val packagePath = text("package_path").nullable().index()
     val simpleName = text("simple_name").nullable().index()
 
@@ -59,9 +61,9 @@ object ClassTable : IntIdTable("classes") {
     val access = integer("access").nullable()
 
     init {
-        // Cross-version class diff joins on (version_id, intermediary_name). The standalone
-        // intermediary_name index is version-agnostic, so a rename scan fans out across all ~500
-        // indexed versions (5s+ on a full index). This composite — mirroring the methods/fields
+        // Cross-version class diff joins on (version_id, intermediary_name). The index that starts
+        // with the name is version-agnostic, so a rename scan fans out across all ~500 indexed
+        // versions (5s+ on a full index). This composite — mirroring the methods/fields
         // (version_id, intermediary_name, ...) indexes — makes that join a direct seek (~3ms).
         index(isUnique = false, versionId, intermediaryName)
     }

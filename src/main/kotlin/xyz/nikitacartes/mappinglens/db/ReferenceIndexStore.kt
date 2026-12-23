@@ -63,6 +63,7 @@ object ReferenceIndexStore {
             createStatement().use { st ->
                 st.execute("PRAGMA journal_mode=WAL;")
                 st.execute("PRAGMA synchronous=NORMAL;")
+                st.execute("PRAGMA cache_size=-65536;")       // 64 MiB
                 st.execute("PRAGMA page_size=8192;")
                 st.execute("PRAGMA temp_store=MEMORY;")
                 st.execute(
@@ -95,12 +96,13 @@ object ReferenceIndexStore {
         conn.prepareStatement("DELETE FROM refs WHERE version = ? AND ns = ?").use { ps ->
             ps.setString(1, version); ps.setString(2, namespace); ps.executeUpdate()
         }
+        val blobs = index.entries.parallelStream().map { (owner, members) -> owner to deflate(encode(members)) }.toList()
         conn.prepareStatement("INSERT INTO refs(version, ns, owner, blob) VALUES (?, ?, ?, ?)").use { ps ->
-            for ((owner, members) in index) {
+            for ((owner, blob) in blobs) {
                 ps.setString(1, version)
                 ps.setString(2, namespace)
                 ps.setString(3, owner)
-                ps.setBytes(4, deflate(encode(members)))
+                ps.setBytes(4, blob)
                 ps.addBatch()
             }
             ps.executeBatch()

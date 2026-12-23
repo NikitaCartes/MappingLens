@@ -97,7 +97,11 @@ class SourceSearchService(private val config: AppConfig, private val sources: By
         return out
     }
 
-    /** The versions, by row id, whose copy of each of [paths] matches. */
+    /**
+     * The versions, by row id, whose copy of each of [paths] matches. The `+` keeps `t.id` out of the
+     * index on the path and the hash. With the index, SQLite tries every matching text for each file of
+     * each version, which took 24 seconds for a common phrase over 555 versions.
+     */
     private fun Connection.versionsHolding(namespace: String, match: String, paths: List<String>): Map<String, List<Int>> {
         val out = HashMap<String, MutableList<Int>>()
         rows(
@@ -106,7 +110,7 @@ class SourceSearchService(private val config: AppConfig, private val sources: By
             FROM main_index.source_files s
             CROSS JOIN ${namespace}_texts t ON t.path = s.relative_path AND t.hash = s.content_hash
             WHERE s.relative_path IN (${paths.joinToString { "?" }}) AND s.mapping_type = '$namespace'
-              AND t.id IN (SELECT rowid FROM ${namespace}_words WHERE ${namespace}_words MATCH ?)
+              AND +t.id IN (SELECT rowid FROM ${namespace}_words WHERE ${namespace}_words MATCH ?)
             """,
             *paths.toTypedArray(), match,
         ) { out.getOrPut(it.getString(1)) { ArrayList() } += it.getInt(2) }

@@ -4,6 +4,7 @@ import com.github.javaparser.JavaParser
 import com.github.javaparser.ParserConfiguration
 import com.github.javaparser.ast.ImportDeclaration
 import com.github.javaparser.ast.Node
+import com.github.javaparser.ast.NodeList
 import com.github.javaparser.ast.body.FieldDeclaration
 import com.github.javaparser.ast.body.MethodDeclaration
 import com.github.javaparser.ast.body.TypeDeclaration
@@ -15,18 +16,23 @@ import com.github.javaparser.ast.expr.MethodCallExpr
 import com.github.javaparser.ast.expr.Name
 import com.github.javaparser.ast.expr.NameExpr
 import com.github.javaparser.ast.expr.SimpleName
+import com.github.javaparser.ast.stmt.BlockStmt
+import com.github.javaparser.ast.stmt.Statement
 import com.github.javaparser.ast.type.ClassOrInterfaceType
 import com.github.javaparser.resolution.TypeSolver
 import com.github.javaparser.resolution.declarations.ResolvedMethodDeclaration
+import com.github.javaparser.resolution.declarations.ResolvedReferenceTypeDeclaration
 import com.github.javaparser.resolution.declarations.ResolvedTypeDeclaration
+import com.github.javaparser.resolution.model.SymbolReference
 import com.github.javaparser.resolution.types.ResolvedPrimitiveType
 import com.github.javaparser.resolution.types.ResolvedType
 import com.github.javaparser.symbolsolver.JavaSymbolSolver
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFacade
 import com.github.javaparser.symbolsolver.javaparsermodel.JavaParserFactory
+import com.github.javaparser.symbolsolver.javassistmodel.JavassistFactory
 import com.github.javaparser.symbolsolver.resolution.typesolvers.CombinedTypeSolver
-import com.github.javaparser.symbolsolver.resolution.typesolvers.JarTypeSolver
 import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
+import javassist.JarClassPool
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.lruCache
 import xyz.nikitacartes.mappinglens.model.SourceToken
@@ -45,8 +51,8 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class TokenService(private val config: AppConfig, private val bytecodeService: BytecodeService) {
 
-    // Resolving one class costs 3.6 to 4.1s measured over 1.21.4, almost all of it JavaParser symbol
-    // resolution, so a resolved class is worth holding. An entry is the whole class source plus a
+    // Resolving one of the large classes costs 0.2 to 0.7s measured over 26.3-snapshot-9, almost all of
+    // it JavaParser symbol resolution, so a resolved class is worth holding. An entry is the whole class source plus a
     // token for each identifier: 40 KB for an average class, 970 KB for one of the largest.
     // `cache.tokens` bounds this map and `cache.symbol-solvers` the other one. The heap of a solver
     // is bounded by [releaseSolverMemory].
@@ -87,21 +93,32 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
 
     private fun buildSolver(versionId: String, namespace: String): Optional<TypeSolver> {
         val jar = config.sources.remappedJar(versionId, namespace) ?: return Optional.empty()
-        val combined = CombinedTypeSolver()
-        combined.add(ReflectionTypeSolver()) // JDK types
-        combined.add(JarTypeSolver(jar))      // Minecraft named classes
-        // Minecraft's own dependencies (Guava, Brigadier, DataFixerUpper, fastutil, …) so that
-        // library-typed identifiers resolve instead of being silently dropped by emit()'s catch.
-        // Keeps ~one JarFile handle open per lib per (version, ns). Construction costs 8 to 23ms
-        // with no library and 570 to 1096ms with all of them, so rebuilding one is cheap.
-        for (lib in config.sources.libraryJars(versionId)) {
-            try {
-                combined.add(JarTypeSolver(lib))
-            } catch (_: Exception) {
-                // Unreadable/native jar: skip; a missing lib only costs a few unresolved tokens.
-            }
+        // The JDK, the Minecraft classes, and the dependencies of Minecraft (Guava, Brigadier,
+        // DataFixerUpper, fastutil and so on), so that a name of a library type resolves as well.
+        // One zip handle for each jar stays open as long as the solver.
+        val pool = JarClassPool(listOf(jar) + config.sources.libraryJars(versionId))
+        return Optional.of(CombinedTypeSolver(ReflectionTypeSolver(), JarSolver(pool)))
+    }
+
+    /**
+     * The statements of a block, where a search looks for the node itself. JavaParser searches the block
+     * for each name it resolves, and `equals` compares two whole trees. That took 60% of the time of
+     * the class `DataFixers`, which has one very long method.
+     */
+    private class Statements(nodes: List<Statement>) : NodeList<Statement>(nodes) {
+        override fun indexOf(element: Statement): Int = indexOfFirst { it === element }
+    }
+
+    /** Resolves a type by its name in Java source out of [pool]. */
+    private class JarSolver(private val pool: JarClassPool) : TypeSolver {
+        private var parent: TypeSolver? = null
+        override fun getParent(): TypeSolver? = parent
+        override fun setParent(parent: TypeSolver) { this.parent = parent }
+
+        override fun tryToSolveType(name: String): SymbolReference<ResolvedReferenceTypeDeclaration> {
+            val known = pool.names[name] ?: return SymbolReference.unsolved()
+            return SymbolReference.solved(JavassistFactory.toTypeDeclaration(pool.get(known), root))
         }
-        return Optional.of(combined)
     }
 
     companion object {
@@ -113,6 +130,7 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
                 .setSymbolResolver(JavaSymbolSolver(solver))
                 .setLanguageLevel(ParserConfiguration.LanguageLevel.JAVA_21)
             val cu = JavaParser(config).parse(source).result.orElse(null) ?: return emptyList()
+            cu.findAll(BlockStmt::class.java).forEach { it.statements = Statements(it.statements) }
 
             val tokens = ArrayList<SourceToken>()
             cu.walk { node ->

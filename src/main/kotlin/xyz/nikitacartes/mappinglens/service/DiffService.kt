@@ -33,7 +33,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
     ): DiffResponse {
         val mappingType = namespace.takeIf { it == "yarn" || it == "mojmap" }
         val sourceCandidates = mappingType?.let {
-            loadSourceCandidates(from, to, it, packageFilter?.normalizeDiffPath())
+            indexedSourceCandidates(from, to, it, packageFilter?.normalizeDiffPath())
         }
 
         return transaction(db) {
@@ -41,29 +41,23 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         val toId = versionRowId(to)
         if (fromId == null || toId == null) return@transaction emptyDiffResponse(from, to, namespace)
 
-        if (sourceCandidates?.available == true && sourceCandidates.files.isEmpty()) {
-            return@transaction emptyDiffResponse(from, to, namespace)
-        }
-
-        val candidateStableKeys = if (sourceCandidates?.available == true) {
-            resolveCandidateStableKeys(fromId, toId, namespace, sourceCandidates.files)
-        } else {
-            null
-        }
-        if (sourceCandidates?.available == true && candidateStableKeys != null && candidateStableKeys.isEmpty()) {
-            return@transaction emptyDiffResponse(from, to, namespace)
-        }
+        val candidateStableKeys = sourceCandidates?.let { resolveCandidateStableKeys(fromId, toId, namespace, it) }
+        if (candidateStableKeys != null && candidateStableKeys.isEmpty()) return@transaction emptyDiffResponse(from, to, namespace)
 
         val memberNameCol = sqlNameColumn(namespace)
         val pairing = pairing(fromId, toId) ?: return@transaction emptyDiffResponse(from, to, namespace)
-        diffResponse(
-            from, to, namespace, type, changeType, limit,
-            classes = diffClasses(pairing, namespace, packageFilter, candidateStableKeys, includeSynthetic),
-            methods = diffMembers("methods", pairing, memberNameCol, "method", packageFilter, candidateStableKeys, includeSynthetic),
-            fields = diffMembers("fields", pairing, memberNameCol, "field", packageFilter, candidateStableKeys, includeSynthetic),
+        val (classes, methods, fields) = parallel(
+            { diffClasses(pairing, namespace, packageFilter, candidateStableKeys, includeSynthetic) },
+            { diffMembers("methods", pairing, memberNameCol, "method", packageFilter, candidateStableKeys, includeSynthetic) },
+            { diffMembers("fields", pairing, memberNameCol, "field", packageFilter, candidateStableKeys, includeSynthetic) },
         )
+        diffResponse(from, to, namespace, type, changeType, limit, classes, methods, fields)
     }
     }
+
+    /** Runs independent reads of the index at the same time, each on a connection of its own. */
+    private fun <T> parallel(vararg reads: () -> T): List<T> =
+        reads.asList().parallelStream().map { transaction(db) { it() } }.toList()
 
     /** One answer out of the changes of the three kinds, cut to [limit] in each list. */
     private fun diffResponse(
@@ -353,12 +347,8 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         }
         val mappingType = if (namespace == "mojmap") "mojmap" else "yarn"
 
-        val fromFiles = SourceFileTable.selectAll()
-            .where { (SourceFileTable.versionId eq fromId) and (SourceFileTable.mappingType eq mappingType) }
-            .associateBy { it[SourceFileTable.relativePath] }
-        val toFiles = SourceFileTable.selectAll()
-            .where { (SourceFileTable.versionId eq toId) and (SourceFileTable.mappingType eq mappingType) }
-            .associateBy { it[SourceFileTable.relativePath] }
+        val fromFiles = sourceFiles(fromId, mappingType)
+        val toFiles = sourceFiles(toId, mappingType)
 
         val pairing = pairing(fromId, toId)
         val filterFn: (String) -> Boolean = if (pathPrefix.isNullOrBlank()) { _ -> true } else { p -> p.startsWith(pathPrefix) }
@@ -368,10 +358,14 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
             .filter(filterFn)
             .filter { fromFiles.getValue(it)[SourceFileTable.contentHash] != toFiles.getValue(it)[SourceFileTable.contentHash] }
             .sorted()
-            .map { path -> fileChangeWithMemberCounts(path, pairing, fromId, toId, namespace, fromFiles.getValue(path), toFiles.getValue(path)) }
-
-        FileDiffResponse(from, to, namespace, FileDiff(added, removed, modified))
+        FileDiffResponse(from, to, namespace, FileDiff(added, removed, fileChanges(modified, pairing, fromId, toId, namespace, fromFiles, toFiles)))
     }
+
+    /** The path, the content hash and the class of each source file of a version, by path. */
+    private fun sourceFiles(versionId: Int, mappingType: String): Map<String, ResultRow> =
+        SourceFileTable.select(SourceFileTable.relativePath, SourceFileTable.contentHash, SourceFileTable.classId)
+            .where { (SourceFileTable.versionId eq versionId) and (SourceFileTable.mappingType eq mappingType) }
+            .associateBy { it[SourceFileTable.relativePath] }
 
     fun diffPatch(
         from: String,
@@ -388,38 +382,25 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         val normalizedFunction = functionFilter?.normalizeFunctionFilter()?.takeIf { it.isNotBlank() }
         val candidates = indexedSourceCandidates(from, to, mappingType, normalizedPath).orEmpty()
         val selectedFiles = candidates.take(limit)
-        val patches = mutableListOf<String>()
-        val patchFiles = mutableListOf<PatchFileChange>()
-
         // Open each decompiled source JAR once for the whole iteration to avoid re-opening
         // ZipFile per file (a single diff/patch call can touch hundreds of files).
-        SourceJarReader(config, from, mappingType).use { fromReader ->
+        val patches = SourceJarReader(config, from, mappingType).use { fromReader ->
             SourceJarReader(config, to, mappingType).use { toReader ->
-                for (file in selectedFiles) {
-                    val oldSource = if (file.changeType == "added") null else readSource(fromReader, from, mappingType, file.path)
-                    val newSource = if (file.changeType == "removed") null else readSource(toReader, to, mappingType, file.path)
-                    if ((file.changeType != "added" && oldSource == null) ||
-                        (file.changeType != "removed" && newSource == null)
-                    ) {
-                        continue
-                    }
-
-                    val filePatch = buildFilePatch(
+                selectedFiles.parallelStream().map { file ->
+                    val oldSource = if (file.changeType == "added") "" else readSource(fromReader, from, mappingType, file.path)
+                    val newSource = if (file.changeType == "removed") "" else readSource(toReader, to, mappingType, file.path)
+                    PatchFileChange(file.path, file.changeType) to if (oldSource == null || newSource == null) "" else buildFilePatch(
                         path = file.path,
                         changeType = file.changeType,
-                        oldSource = oldSource.orEmpty(),
-                        newSource = newSource.orEmpty(),
+                        oldSource = oldSource,
+                        newSource = newSource,
                         functionName = normalizedFunction,
                         contextLines = contextLines,
                         ignoreWhitespace = ignoreWhitespace,
                     )
-                    if (filePatch.isNotBlank()) {
-                        patchFiles += PatchFileChange(file.path, file.changeType)
-                        patches += filePatch
-                    }
-                }
+                }.toList()
             }
-        }
+        }.filter { (_, patch) -> patch.isNotBlank() }
 
         return PatchDiffResponse(
             from = from,
@@ -427,10 +408,10 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
             namespace = mappingType,
             path = normalizedPath,
             function = normalizedFunction,
-            files = patchFiles,
-            fileCount = patchFiles.size,
+            files = patches.map { it.first },
+            fileCount = patches.size,
             truncated = candidates.size > selectedFiles.size,
-            patch = patches.joinToString("\n"),
+            patch = patches.joinToString("\n") { it.second },
         )
     }
 
@@ -438,11 +419,6 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         VersionTable.selectAll().where { VersionTable.versionId eq versionId }.singleOrNull()?.get(VersionTable.id)?.value
 
     private data class SourcePatchFile(val path: String, val changeType: String)
-
-    private data class SourceCandidateSet(
-        val available: Boolean,
-        val files: List<SourcePatchFile>,
-    )
 
     private data class SourceSlice(val lines: List<String>, val startLine: Int)
 
@@ -486,15 +462,6 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         summary = DiffSummary(),
     )
 
-    private fun loadSourceCandidates(from: String, to: String, mappingType: String, pathPrefix: String?): SourceCandidateSet {
-        gitSourceCandidates(from, to, mappingType, pathPrefix)?.let {
-            return SourceCandidateSet(available = true, files = it)
-        }
-        val files = indexedSourceCandidates(from, to, mappingType, pathPrefix)
-            ?: return SourceCandidateSet(available = false, files = emptyList())
-        return SourceCandidateSet(available = true, files = files)
-    }
-
     /**
      * Changed source files of the two versions as the index records them (content hash per path).
      * Null when either version is unknown or has no indexed sources, which is what tells the diff
@@ -509,12 +476,8 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         val fromId = versionRowId(from) ?: return@transaction null
         val toId = versionRowId(to) ?: return@transaction null
 
-        val fromFiles = SourceFileTable.selectAll()
-            .where { (SourceFileTable.versionId eq fromId) and (SourceFileTable.mappingType eq mappingType) }
-            .associate { it[SourceFileTable.relativePath] to it[SourceFileTable.contentHash] }
-        val toFiles = SourceFileTable.selectAll()
-            .where { (SourceFileTable.versionId eq toId) and (SourceFileTable.mappingType eq mappingType) }
-            .associate { it[SourceFileTable.relativePath] to it[SourceFileTable.contentHash] }
+        val fromFiles = sourceFiles(fromId, mappingType).mapValues { it.value[SourceFileTable.contentHash] }
+        val toFiles = sourceFiles(toId, mappingType).mapValues { it.value[SourceFileTable.contentHash] }
         if (fromFiles.isEmpty() || toFiles.isEmpty()) return@transaction null
 
         fun keep(path: String): Boolean = pathPrefix.isNullOrBlank() || path.startsWith(pathPrefix)
@@ -528,13 +491,6 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
                     .map { SourcePatchFile(it, "modified") },
             )
         }.sortedWith(compareBy<SourcePatchFile> { it.path }.thenBy { it.changeType })
-    }
-
-    private fun gitSourceCandidates(from: String, to: String, mappingType: String, pathPrefix: String?): List<SourcePatchFile>? {
-        val appConfig = config ?: return null
-        val repoRoot = Paths.get(if (mappingType == "mojmap") appConfig.sources.mojmapRepo else appConfig.sources.yarnRepo)
-        val repo = GitSourceRepository(repoRoot)
-        return repo.diff(from, to, pathPrefix)?.map { SourcePatchFile(it.relativePath, it.changeType) }
     }
 
     private fun resolveCandidateStableKeys(
@@ -553,7 +509,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         val stableColumn = if (stableKeyColumn == "mojmap_name") ClassTable.mojmapName else ClassTable.intermediaryName
         val namespaceColumn = classNameColumn(namespace)
 
-        return ClassTable.selectAll()
+        return ClassTable.select(setOf(stableColumn, namespaceColumn).toList())
             .where { ClassTable.versionId inList listOf(fromId, toId) }
             .mapNotNull { row ->
                 val stableKey = row[stableColumn]
@@ -621,7 +577,8 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         val norm: (String) -> String = if (ignoreWhitespace) ::normalizeWhitespace else { s -> s }
         val diffs = slices.map { (old, new) ->
             myersLineDiff(old.lines, new.lines, old.startLine, new.startLine, norm)
-                ?: buildLineDiff(old.lines, new.lines, old.startLine, new.startLine)
+                // One at a time: the matrix takes up to 160 MB, and [diffPatch] diffs many files at once.
+                ?: synchronized(this) { buildLineDiff(old.lines, new.lines, old.startLine, new.startLine) }
         }
         return formatFilePatch(path, changeType, diffs, contextLines.coerceIn(0, 20))
     }
@@ -647,8 +604,8 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
      * reformat) so the caller can fall back to the LCS path. SAME lines carry the new-side text so
      * context reads coherently against the `+++ b/` file.
      *
-     * The trace keeps one V snapshot per edit-distance round, so its memory is `D · (2·(n+m)+1)`
-     * ints. [maxD] is derived from [MYERS_TRACE_BUDGET_INTS] to bound that at ~64 MB regardless of
+     * The trace keeps the part of V that a round of the edit distance can read, which is `2·d+1` ints
+     * for round `d` and at most `D · (2·(n+m)+1)` ints in all. [maxD] is derived from [MYERS_TRACE_BUDGET_INTS] to bound that at ~64 MB regardless of
      * file size — for a typical class this permits hundreds of scattered changes before falling back.
      */
     private fun myersLineDiff(
@@ -670,7 +627,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         val trace = ArrayList<IntArray>(minOf(max, maxD) + 1)
         var dFinal = -1
         for (d in 0..maxD) {
-            trace += v.copyOf()
+            trace += v.copyOfRange(offset - d, offset + d + 1)
             for (k in -d..d step 2) {
                 var x = if (k == -d || (k != d && v[offset + k - 1] < v[offset + k + 1])) {
                     v[offset + k + 1]
@@ -692,8 +649,8 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         for (d in dFinal downTo 1) {
             val vPrev = trace[d]
             val k = x - y
-            val prevK = if (k == -d || (k != d && vPrev[offset + k - 1] < vPrev[offset + k + 1])) k + 1 else k - 1
-            val prevX = vPrev[offset + prevK]
+            val prevK = if (k == -d || (k != d && vPrev[d + k - 1] < vPrev[d + k + 1])) k + 1 else k - 1
+            val prevX = vPrev[d + prevK]
             val prevY = prevX - prevK
             while (x > prevX && y > prevY) {
                 edits.addFirst(DiffLine(DiffLineKind.SAME, new[y - 1], oldStartLine + x - 1, newStartLine + y - 1))
@@ -963,12 +920,12 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         val removed = mutableListOf<DiffEntryItem>()
         val renamed = mutableListOf<DiffEntryItem>()
 
-        val conn = org.jetbrains.exposed.sql.transactions.TransactionManager.current().connection
-            .connection as java.sql.Connection
+        val conn = connection()
         val fromId = pairing.fromId
         val toId = pairing.toId
         val keyCol = pairing.keyCol
         val accessChanged = mutableListOf<DiffEntryItem>()
+        val order = pairing.classOrder
         val addedCandidateSql = stableKeyCondition("c2", keyCol, candidateStableKeys)
         val removedCandidateSql = stableKeyCondition("c1", keyCol, candidateStableKeys)
         val renamedCandidateSql = stableKeyCondition("c1", keyCol, candidateStableKeys)
@@ -988,6 +945,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
                     SELECT c1.$keyCol FROM classes c1 WHERE c1.version_id = $fromId AND c1.$keyCol IS NOT NULL
                   )
                   $addedPackageSql $addedCandidateSql
+                ORDER BY c2.$order
                 """.trimIndent()
             ).use { rs ->
                 while (rs.next()) added += DiffEntryItem(
@@ -1004,6 +962,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
                     SELECT c2.$keyCol FROM classes c2 WHERE c2.version_id = $toId AND c2.$keyCol IS NOT NULL
                   )
                   $removedPackageSql $removedCandidateSql
+                ORDER BY c1.$order
                 """.trimIndent()
             ).use { rs ->
                 while (rs.next()) removed += DiffEntryItem(
@@ -1022,6 +981,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
                   AND c1.$keyCol IS NOT NULL
                   AND IFNULL(c1.$nameCol,'') != IFNULL(c2.$nameCol,'')
                                     $renamedPackageSql $renamedCandidateSql
+                ORDER BY c1.$order
                 """.trimIndent()
             ).use { rs ->
                 while (rs.next()) renamed += DiffEntryItem(
@@ -1039,6 +999,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
                 WHERE c1.version_id = $fromId
                   AND c1.access & ${Access.COMPARED} != c2.access & ${Access.COMPARED}
                   $addedPackageSql $removedCandidateSql
+                ORDER BY c1.$order
                 """.trimIndent()
             ).use { rs ->
                 while (rs.next()) accessChange(
@@ -1083,7 +1044,13 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         val mojmapClassNames: Map<Int, Map<String, String>>,
         val fromObfuscated: Boolean,
         val toObfuscated: Boolean,
-    )
+    ) {
+        /**
+         * The column that the lists of a diff are sorted by. Every query names it, because without an
+         * `ORDER BY` the order changes with the index that SQLite picks.
+         */
+        val classOrder: String = if (keyCol == MOJMAP_KEY) "id" else keyCol
+    }
 
     private fun pairing(fromId: Int, toId: Int): Pairing? {
         val keyCol = stableIdentityColumn(fromId, toId) ?: return null
@@ -1091,7 +1058,7 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
             .where { (VersionTable.id inList listOf(fromId, toId)) and (VersionTable.hasIntermediary eq true) }
             .map { it[VersionTable.id].value }
         val names = if (keyCol != MOJMAP_KEY) emptyMap() else withIntermediary.associateWith { id ->
-            ClassTable.selectAll().where { ClassTable.versionId eq id }
+            ClassTable.select(ClassTable.mojmapName, ClassTable.obfName).where { ClassTable.versionId eq id }
                 .mapNotNull { row -> row[ClassTable.mojmapName]?.let { (row[ClassTable.obfName] ?: it) to it } }.toMap()
         }
         return Pairing(fromId, toId, keyCol, names, isObfuscated(fromId), isObfuscated(toId))
@@ -1105,31 +1072,41 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         }
         .limit(1).empty()
 
-    private fun fileChangeWithMemberCounts(
-        path: String,
+    /** Each of [paths] with the number of members that its class gained and lost. */
+    private fun fileChanges(
+        paths: List<String>,
         pairing: Pairing?,
         fromId: Int,
         toId: Int,
         namespace: String,
-        fromRow: ResultRow,
-        toRow: ResultRow,
-    ): FileChange {
-        val className = path.removeSuffix(".java")
-        val fromClassId = fromRow[SourceFileTable.classId]?.value ?: classIdByName(fromId, namespace, className)
-        val toClassId = toRow[SourceFileTable.classId]?.value ?: classIdByName(toId, namespace, className)
-        if (fromClassId == null || toClassId == null) return FileChange(path = path)
-
-        val fromMethods = memberKeys(MethodTable, pairing, fromClassId)
-        val toMethods = memberKeys(MethodTable, pairing, toClassId)
-        val fromFields = memberKeys(FieldTable, pairing, fromClassId)
-        val toFields = memberKeys(FieldTable, pairing, toClassId)
-        return FileChange(
-            path = path,
-            methodsAdded = (toMethods - fromMethods).size,
-            methodsRemoved = (fromMethods - toMethods).size,
-            fieldsAdded = (toFields - fromFields).size,
-            fieldsRemoved = (fromFields - toFields).size,
+        fromFiles: Map<String, ResultRow>,
+        toFiles: Map<String, ResultRow>,
+    ): List<FileChange> {
+        fun classIds(versionId: Int, files: Map<String, ResultRow>) = paths.associateWith {
+            files.getValue(it)[SourceFileTable.classId]?.value ?: classIdByName(versionId, namespace, it.removeSuffix(".java"))
+        }
+        val fromClasses = classIds(fromId, fromFiles)
+        val toClasses = classIds(toId, toFiles)
+        val (fromMethods, toMethods, fromFields, toFields) = parallel(
+            { memberKeys("methods", pairing, fromId, fromClasses.values) },
+            { memberKeys("methods", pairing, toId, toClasses.values) },
+            { memberKeys("fields", pairing, fromId, fromClasses.values) },
+            { memberKeys("fields", pairing, toId, toClasses.values) },
         )
+        return paths.map { path ->
+            val from = fromClasses[path]
+            val to = toClasses[path]
+            if (from == null || to == null) return@map FileChange(path = path)
+            fun lost(before: Map<Int, Set<String>>, beforeId: Int, after: Map<Int, Set<String>>, afterId: Int) =
+                (before[beforeId].orEmpty() - after[afterId].orEmpty()).size
+            FileChange(
+                path = path,
+                methodsAdded = lost(toMethods, to, fromMethods, from),
+                methodsRemoved = lost(fromMethods, from, toMethods, to),
+                fieldsAdded = lost(toFields, to, fromFields, from),
+                fieldsRemoved = lost(fromFields, from, toFields, to),
+            )
+        }
     }
 
     private fun classIdByName(versionRowId: Int, namespace: String, className: String): Int? {
@@ -1141,8 +1118,28 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
             ?.value
     }
 
-    private fun memberKeys(cols: MemberTable, pairing: Pairing?, classId: Int): Set<String> =
-        cols.selectAll().where { cols.classId eq classId }.mapTo(HashSet()) { memberKey(cols, pairing, it) }
+    /** The [memberKey] of each member of [classIds], which are classes of one version, by class. */
+    private fun memberKeys(table: String, pairing: Pairing?, versionId: Int, classIds: Collection<Int?>): Map<Int, Set<String>> {
+        val classNames = pairing?.mojmapClassNames?.get(versionId)
+        val name = if (pairing?.keyCol == MOJMAP_KEY) "IFNULL(mojmap_name, obf_name)" else stableMemberName()
+        val desc = if (classNames == null) stableMemberDesc() else "obf_desc"
+        val out = HashMap<Int, HashSet<String>>()
+        connection().createStatement().use { st ->
+            st.executeQuery(
+                "SELECT class_id, IFNULL($name, ''), IFNULL($desc, '') FROM $table " +
+                    "WHERE class_id IN (${classIds.filterNotNull().joinToString(",")})"
+            ).use { rs ->
+                while (rs.next()) {
+                    val descriptor = rs.getString(3).let { d -> if (classNames == null) d else Descriptors.mapTypes(d) { classNames[it] } }
+                    out.getOrPut(rs.getInt(1)) { HashSet() } += "${rs.getString(2)}#$descriptor"
+                }
+            }
+        }
+        return out
+    }
+
+    private fun connection(): java.sql.Connection =
+        org.jetbrains.exposed.sql.transactions.TransactionManager.current().connection.connection as java.sql.Connection
 
     /** The identity of a member within its class, as [diffMembers] spells it in SQL. */
     private fun memberKey(cols: MemberTable, pairing: Pairing?, row: ResultRow): String {
@@ -1153,6 +1150,16 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         return "${intermediary ?: row[cols.mojmapName] ?: row[cols.obfName].orEmpty()}#${desc.orEmpty()}"
     }
 
+    /** What changed in one matched pair of members, with the place of the older one in the walk. */
+    private class MemberChange(
+        val renamed: DiffEntryItem?,
+        val accessChanged: DiffEntryItem?,
+        val classKey: String?,
+        val classId: Int,
+        val name: String?,
+        val desc: String?,
+    )
+
     private fun diffMembers(
         table: String,
         pairing: Pairing,
@@ -1162,18 +1169,8 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
         candidateStableKeys: Set<String>?,
         includeSynthetic: Boolean = true,
     ): TypedDiff {
-        val added = mutableListOf<DiffEntryItem>()
-        val removed = mutableListOf<DiffEntryItem>()
-        val renamed = mutableListOf<DiffEntryItem>()
-        val addedPackageSql = packageCondition("c2", nameCol, packageFilter)
-        val removedPackageSql = packageCondition("c1", nameCol, packageFilter)
-        val renamedPackageSql = packageConditionEither("c1", "c2", nameCol, packageFilter)
-        val fromId = pairing.fromId
-        val toId = pairing.toId
         val keyCol = pairing.keyCol
-        val accessChanged = mutableListOf<DiffEntryItem>()
-        val conn = org.jetbrains.exposed.sql.transactions.TransactionManager.current().connection
-            .connection as java.sql.Connection
+        val conn = connection()
         // `stable_desc` is the same descriptor in both versions. `obf_desc` covers a member without
         // one. The version with intermediary names spells `stable_desc` in them, so in a pair whose
         // other version has none, the descriptor is mapped to the mojmap class names here.
@@ -1183,107 +1180,63 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
             })
         }
         fun keyDesc(m: String): String {
-            val versionId = if (m == "m1") fromId else toId
+            val versionId = if (m == "m1") pairing.fromId else pairing.toId
             return if (versionId in pairing.mojmapClassNames) "mojmap_desc_$versionId($m.obf_desc)" else stableMemberDesc("$m.")
         }
         // A member without an intermediary name is matched by its mojmap name, then by its official
         // one. Classes keep plain [keyCol]; only members fall back.
         fun memberKey(m: String) =
             if (keyCol == MOJMAP_KEY) "$m.mojmap_name" else stableMemberName("$m.")
-        val addedCandidateSql = stableKeyCondition("c2", keyCol, candidateStableKeys)
-        val removedCandidateSql = stableKeyCondition("c1", keyCol, candidateStableKeys)
-        val renamedCandidateSql = stableKeyCondition("c1", keyCol, candidateStableKeys)
-        // Member identity across versions = (owner class key, member key, member desc). Encoded as a
-        // single string so added/removed reduce to a set difference instead of a self-join: with a
-        // non-unique fallback key (mojmap_name+obf_desc on unobfuscated 26.x) a join explodes into a
-        // many-to-many cartesian and took minutes. A NULL in any key part means "no stable identity",
-        // so that row can never match — `keyOrUnique` gives it a per-row sentinel (always added/removed)
-        // and `keyNotNull` drops it from the lookup set, exactly replicating SQL join NULL semantics.
-        fun key(c: String, m: String) = "$c.$keyCol||char(1)||${memberKey(m)}||char(1)||${keyDesc(m)}"
-        fun keyOrUnique(c: String, m: String) =
-            "CASE WHEN ${memberKey(m)} IS NULL OR $c.$keyCol IS NULL OR ${keyDesc(m)} IS NULL " +
-                "THEN char(2)||$m.id ELSE ${key(c, m)} END"
-        fun keyNotNull(c: String, m: String) =
-            "${memberKey(m)} IS NOT NULL AND $c.$keyCol IS NOT NULL AND ${keyDesc(m)} IS NOT NULL"
+        // One walk over the matched pairs finds everything: a pair with two display names is a rename, a
+        // pair with different modifiers is an access change, and a member in no pair is added or removed.
+        // A null in any part of the identity matches nothing, so such a member is always one of those.
+        // The classes drive the walk, and `CROSS JOIN` pins that order: SQLite otherwise starts from the
+        // member and pairs it by name across the whole version, which took 50s where this takes 0.05s.
+        // The lookup goes through `${table}_stable_ident`, which holds [stableMemberName] and
+        // [stableMemberDesc] as they are written. So the version whose descriptors a function maps has to
+        // be the outer one, and the inner one repeats its name in the spelling of the index. The two
+        // spellings agree there, because the inner version of a pair by mojmap names has no intermediary
+        // ones. The members carry no `version_id` condition on purpose: a member belongs to the version of
+        // its class, and the condition moves the lookup off the index and back to the 50s plan.
+        // A rename needs a name on both sides. Comparing them as `IFNULL(name,'')` instead read
+        // a constructor as renamed on the pair of versions where yarn started naming it, from
+        // nothing to `<init>`, 98 times on one pair.
+        val (outer, inner) = if (pairing.toId in pairing.mojmapClassNames) "2" to "1" else "1" to "2"
+        val outerId = if (outer == "1") pairing.fromId else pairing.toId
+        val innerId = if (outer == "1") pairing.toId else pairing.fromId
+        val changes = ArrayList<MemberChange>()
+        val matchedFrom = HashSet<Int>()
+        val matchedTo = HashSet<Int>()
         conn.createStatement().use { st ->
-            // Added = members in `to` whose (owner class, member, desc) identity is absent from `from`.
             st.executeQuery(
                 """
-                SELECT m2.intermediary_name, m2.$nameCol AS name,
-                       c2.$nameCol AS owner, m2.intermediary_desc AS intermediary_desc
-                FROM $table m2
-                JOIN classes c2 ON c2.id = m2.class_id
-                WHERE m2.version_id = $toId
-                  AND ${keyOrUnique("c2", "m2")} NOT IN (
-                    SELECT ${key("c1", "m1")} FROM $table m1 JOIN classes c1 ON c1.id = m1.class_id
-                    WHERE m1.version_id = $fromId AND ${keyNotNull("c1", "m1")}
-                  )
-                  $addedPackageSql $addedCandidateSql
-                """.trimIndent()
-            ).use { rs ->
-                while (rs.next()) added += DiffEntryItem(
-                    type = kind,
-                    name = rs.getString("name"),
-                    intermediary = rs.getString("intermediary_name"),
-                    owner = rs.getString("owner"),
-                    intermediaryDescriptor = rs.getString("intermediary_desc"),
-                )
-            }
-            st.executeQuery(
-                """
-                SELECT m1.intermediary_name, m1.$nameCol AS name,
-                       c1.$nameCol AS owner, m1.intermediary_desc AS intermediary_desc
-                FROM $table m1
-                JOIN classes c1 ON c1.id = m1.class_id
-                WHERE m1.version_id = $fromId
-                  AND ${keyOrUnique("c1", "m1")} NOT IN (
-                    SELECT ${key("c2", "m2")} FROM $table m2 JOIN classes c2 ON c2.id = m2.class_id
-                    WHERE m2.version_id = $toId AND ${keyNotNull("c2", "m2")}
-                  )
-                  $removedPackageSql $removedCandidateSql
-                """.trimIndent()
-            ).use { rs ->
-                while (rs.next()) removed += DiffEntryItem(
-                    type = kind,
-                    name = rs.getString("name"),
-                    intermediary = rs.getString("intermediary_name"),
-                    owner = rs.getString("owner"),
-                    intermediaryDescriptor = rs.getString("intermediary_desc"),
-                )
-            }
-            // A rename is "same stable key, different display name", and an access change is "same
-            // stable key, different modifiers", so one walk over the matched pairs finds both.
-            // The class pair drives the join, and `CROSS JOIN` pins that order: SQLite otherwise
-            // starts from the member and pairs it by name across the whole version, which reads
-            // every member row of both versions and took 50s where this takes 0.4s. The members
-            // carry no `version_id` condition on purpose — a member belongs to the version of its
-            // class, so the condition is redundant, and adding it moves the member lookup off
-            // `${table}_class_id` and onto `${table}_version_id`, back to the 50s plan.
-            // A rename needs a name on both sides. Comparing them as `IFNULL(name,'')` instead read
-            // a constructor as renamed on the pair of versions where yarn started naming it, from
-            // nothing to `<init>`, 98 times on one pair.
-            val renamedSql = "m1.$nameCol IS NOT NULL AND m2.$nameCol IS NOT NULL AND m1.$nameCol != m2.$nameCol"
-            st.executeQuery(
-                """
-                WITH c2 AS MATERIALIZED (SELECT * FROM classes WHERE version_id = $toId)
-                SELECT m1.intermediary_name,
+                WITH c$inner AS MATERIALIZED (SELECT * FROM classes WHERE version_id = $innerId)
+                SELECT m1.id AS from_id, m2.id AS to_id,
+                       m1.$nameCol IS NOT NULL AND m2.$nameCol IS NOT NULL AND m1.$nameCol != m2.$nameCol AS is_renamed,
+                       m1.access & ${Access.COMPARED} != m2.access & ${Access.COMPARED} AS is_access_changed,
+                       m1.intermediary_name,
                        m1.$nameCol AS old_name,
                        m2.$nameCol AS new_name,
                        c2.$nameCol AS owner,
                        m2.intermediary_desc AS intermediary_desc,
-                       $renamedSql AS is_renamed, m1.access AS old_access, m2.access AS new_access
-                FROM classes c1
-                CROSS JOIN c2 ON c2.$keyCol = c1.$keyCol
-                CROSS JOIN $table m1 ON m1.class_id = c1.id
-                CROSS JOIN $table m2 ON m2.class_id = c2.id
-                    AND ${memberKey("m2")} = ${memberKey("m1")} AND ${keyDesc("m2")} = ${keyDesc("m1")}
-                WHERE c1.version_id = $fromId
-                  AND c1.$keyCol IS NOT NULL
-                  AND ($renamedSql OR m1.access & ${Access.COMPARED} != m2.access & ${Access.COMPARED})
-                  $renamedPackageSql $renamedCandidateSql
+                       m1.access AS old_access, m2.access AS new_access,
+                       c1.${pairing.classOrder} AS class_key, c1.id AS class_id, ${stableMemberName("m1.")} AS ident_name, ${stableMemberDesc("m1.")} AS ident_desc
+                FROM classes c$outer
+                CROSS JOIN c$inner ON c$inner.$keyCol = c$outer.$keyCol
+                CROSS JOIN $table m$outer ON m$outer.class_id = c$outer.id
+                CROSS JOIN $table m$inner ON m$inner.class_id = c$inner.id
+                    AND ${stableMemberName("m$inner.")} = ${memberKey("m$outer")}
+                    AND ${memberKey("m$inner")} = ${memberKey("m$outer")} AND ${keyDesc("m$inner")} = ${keyDesc("m$outer")}
+                WHERE c$outer.version_id = $outerId
+                  AND c$outer.$keyCol IS NOT NULL
+                  ${packageConditionEither("c1", "c2", nameCol, packageFilter)} ${stableKeyCondition("c$outer", keyCol, candidateStableKeys)}
                 """.trimIndent()
             ).use { rs ->
                 while (rs.next()) {
+                    matchedFrom += rs.getInt(1)
+                    matchedTo += rs.getInt(2)
+                    val isRenamed = rs.getBoolean(3)
+                    if (!isRenamed && !rs.getBoolean(4)) continue
                     val member = DiffEntryItem(
                         type = kind,
                         intermediary = rs.getString("intermediary_name"),
@@ -1291,14 +1244,49 @@ class DiffService(private val db: Database, private val config: AppConfig? = nul
                         intermediaryDescriptor = rs.getString("intermediary_desc"),
                     )
                     val newName = rs.getString("new_name")
-                    if (rs.getBoolean("is_renamed")) renamed += member.copy(oldName = rs.getString("old_name"), newName = newName)
                     val oldAccess = rs.getInt("old_access").takeUnless { rs.wasNull() }
                     val newAccess = rs.getInt("new_access").takeUnless { rs.wasNull() }
-                    accessChange(pairing, oldAccess, newAccess, member.copy(name = newName))?.let(accessChanged::add)
+                    changes += MemberChange(
+                        renamed = if (isRenamed) member.copy(oldName = rs.getString("old_name"), newName = newName) else null,
+                        accessChanged = accessChange(pairing, oldAccess, newAccess, member.copy(name = newName)),
+                        classKey = rs.getString("class_key").takeIf { pairing.classOrder != "id" },
+                        classId = rs.getInt("class_id"), name = rs.getString("ident_name"), desc = rs.getString("ident_desc"),
+                    )
                 }
             }
         }
-        val memberResult = TypedDiff(added, removed, renamed, accessChanged)
+        changes.sortWith(compareBy({ it.classKey }, { it.classId }, { it.name }, { it.desc }))
+        fun unmatched(versionId: Int, matched: Set<Int>): List<DiffEntryItem> {
+            val out = ArrayList<Pair<Int, DiffEntryItem>>()
+            conn.createStatement().use { st ->
+                st.executeQuery(
+                    """
+                    SELECT m.id, m.intermediary_name, m.$nameCol AS name,
+                           c.$nameCol AS owner, m.intermediary_desc AS intermediary_desc
+                    FROM classes c
+                    CROSS JOIN $table m ON m.class_id = c.id
+                    WHERE c.version_id = $versionId
+                      ${packageCondition("c", nameCol, packageFilter)} ${stableKeyCondition("c", keyCol, candidateStableKeys)}
+                    """.trimIndent()
+                ).use { rs ->
+                    while (rs.next()) {
+                        val id = rs.getInt(1)
+                        if (id in matched) continue
+                        out += id to DiffEntryItem(
+                            type = kind,
+                            name = rs.getString("name"),
+                            intermediary = rs.getString("intermediary_name"),
+                            owner = rs.getString("owner"),
+                            intermediaryDescriptor = rs.getString("intermediary_desc"),
+                        )
+                    }
+                }
+            }
+            return out.sortedBy { it.first }.map { it.second }
+        }
+        val added = unmatched(pairing.toId, matchedTo)
+        val removed = unmatched(pairing.fromId, matchedFrom)
+        val memberResult = TypedDiff(added, removed, changes.mapNotNull { it.renamed }, changes.mapNotNull { it.accessChanged })
         return if (includeSynthetic) memberResult else memberResult.withoutSynthetic()
     }
 

@@ -87,6 +87,7 @@ object DeclarationIndexStore {
             createStatement().use { st ->
                 st.execute("PRAGMA journal_mode=WAL;")
                 st.execute("PRAGMA synchronous=NORMAL;")
+                st.execute("PRAGMA cache_size=-65536;")       // 64 MiB
                 st.execute("PRAGMA page_size=8192;")
                 st.execute("PRAGMA temp_store=MEMORY;")
                 st.execute(
@@ -119,12 +120,13 @@ object DeclarationIndexStore {
         conn.prepareStatement("DELETE FROM decls WHERE version = ? AND ns = ?").use { ps ->
             ps.setString(1, version); ps.setString(2, namespace); ps.executeUpdate()
         }
+        val blobs = classes.entries.parallelStream().map { (owner, decl) -> owner to deflate(encode(decl)) }.toList()
         conn.prepareStatement("INSERT INTO decls(version, ns, owner, blob) VALUES (?, ?, ?, ?)").use { ps ->
-            for ((owner, decl) in classes) {
+            for ((owner, blob) in blobs) {
                 ps.setString(1, version)
                 ps.setString(2, namespace)
                 ps.setString(3, owner)
-                ps.setBytes(4, deflate(encode(decl)))
+                ps.setBytes(4, blob)
                 ps.addBatch()
             }
             ps.executeBatch()

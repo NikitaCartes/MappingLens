@@ -3,10 +3,36 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [13.9]
+
+The index format is the same, so no reindex is needed. The first `index` run replaces four indexes of
+the class table, which took 15 seconds for 555 versions on a desktop computer. The container starts that
+run after the update.
+
+### Changed
+- `index` is about 3.5 times as fast. Ten versions took 20 seconds instead of 73. The command reads the
+  files of the next versions on four threads. It writes the rows, the names and the sources at the same
+  time.
+- `/diff` and `/diff/files` answer 2 to 7 times as fast. A diff of `25w45a_unobfuscated` against 26.2
+  took 0.5 seconds instead of 2.9.
+- The first `/tokens` answer of a large class is up to 10 times as fast. `Zombie` in 1.21.10 took 0.24
+  seconds instead of 2.3, and `VanillaBlockLoot` 8 seconds instead of 17.
+- `/exists`, `/validate` and `/bodyhash` read the versions of a range at the same time.
+- The classes in the lists of `/diff` have a defined order: the intermediary name, or the order of the
+  index for a pair without intermediary names. Before, the order depended on the query plan of SQLite.
+
+### Fixed
+- `/search/source` compared every matching text with every version. In a test with 555 versions, a
+  common phrase took 24 seconds, and now takes 0.03 seconds.
+- A slow request does not hold back other requests. Before, a few threads served all connections, and
+  one source search could stop the answers of the whole server.
+- The explorer scrolls to the line of a source search result. Before, the sticky lines at the top of the
+  editor could cover that line.
+
 ## [13.8]
 
 Every version has to be read again. An `index` run finds those versions by itself, and the container
-starts the run after the update. The run takes about an hour for 513 versions, estimated from ten, and
+starts the run after the update. The run took two hours for 555 versions on one server, and
 continues after an interruption. The server answers from the old rows until the run has read a version.
 A comparison between two versions is not reliable before the end of the run. `index -versions=<...>`
 limits a manual run. The main index grows by about 6%, and the search index by about 7%. The new
@@ -37,7 +63,7 @@ limits a manual run. The main index grows by about 6%, and the search index by a
   `reason: "no-jar"`. Before, one such version made the whole request answer `404`.
 - `/resources/search` answers `404 version_not_found` for an unknown version.
 - The names in `/exists`, `/references`, `/validate`, `/bodyhash`, `/translate`, `/compare` and
-  `/diff` can have dots: `net.minecraft.world.entity.Entity.Pose` works as copied from Java source.
+  `/diff` can have dots: `net.minecraft.core.BlockPos.MutableBlockPos` works as copied from Java source.
 
 ### Fixed
 - A method that overrides another one has its Yarn and Intermediary names. Before, the index had no

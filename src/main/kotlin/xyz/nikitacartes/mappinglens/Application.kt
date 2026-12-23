@@ -24,6 +24,8 @@ import io.ktor.server.plugins.swagger.*
 import io.ktor.server.request.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -133,6 +135,10 @@ fun Application.module() = module(AppConfig.load(environment.config))
 
 fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
     val log = LoggerFactory.getLogger("xyz.nikitacartes.mappinglens.Application")
+
+    // Every handler reads files and SQLite, which blocks its thread. Netty gives a connection to one of
+    // a few threads, so a slow answer would hold back the other connections of the same thread.
+    intercept(ApplicationCallPipeline.Setup) { withContext(Dispatchers.IO) { proceed() } }
 
     install(ContentNegotiation) {
         json(Json {

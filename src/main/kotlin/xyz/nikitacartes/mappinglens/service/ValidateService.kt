@@ -62,7 +62,7 @@ class ValidateService(
             )
         }
         // Version by version, because one jar open answers every target of that version.
-        val perVersion = versions.map { version -> checkAll(version, request.namespace, targets) }
+        val perVersion = versions.parallelStream().map { version -> checkAll(version, request.namespace, targets) }.toList()
         val results = targets.mapIndexed { i, target ->
             val verdicts = locateMoves(versions, perVersion.map { it[i] }, target, request.namespace)
             ValidateEntry(target.id, collapse(versions.zip(verdicts), collapseMode))
