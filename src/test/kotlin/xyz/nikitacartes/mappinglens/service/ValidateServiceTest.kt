@@ -22,14 +22,14 @@ class ValidateServiceTest {
 
     private val at = ValidateAt("INVOKE", "Target:foo:()V")
 
-    /** `<name>.run()V` calls `Target.foo()V` [calls] times, and `<name>.helper()V` calls it [inHelper] times. */
-    private fun caller(name: String, calls: Int, inHelper: Int = 0): ByteArray {
+    /** `<name>.run()V` calls `<owner>.foo()V` [calls] times, and `<name>.helper()V` calls it [inHelper] times. */
+    private fun caller(name: String, calls: Int, inHelper: Int = 0, owner: String = "Target"): ByteArray {
         val cw = ClassWriter(ClassWriter.COMPUTE_MAXS or ClassWriter.COMPUTE_FRAMES)
         cw.visit(V1_8, ACC_PUBLIC, name, null, "java/lang/Object", null)
         for ((method, count) in listOf("run" to calls, "helper" to inHelper)) {
             cw.visitMethod(ACC_PUBLIC or ACC_STATIC, method, "()V", null, null).apply {
                 visitCode()
-                repeat(count) { visitMethodInsn(INVOKESTATIC, "Target", "foo", "()V", false) }
+                repeat(count) { visitMethodInsn(INVOKESTATIC, owner, "foo", "()V", false) }
                 visitInsn(RETURN)
                 visitMaxs(0, 0)
                 visitEnd()
@@ -133,6 +133,22 @@ class ValidateServiceTest {
         ).results.single().spans
 
         assertEquals(listOf("ok", "call_moved"), spans.map { it.status })
+        assertEquals("Mover#run", spans[1].movedTo)
+    }
+
+    @Test
+    fun `a call is paired by the owner that its instruction names`(@TempDir tmp: Path) {
+        val store = tmp.resolve("artifact-store")
+        // `Target` inherits `foo`. A call that names `Base` is not the instruction that `at` hooks.
+        val classes = arrayOf(plain("Base", "java/lang/Object", "foo" to "()V"), plain("Target", "Base"))
+        jarFor(store, "1.21", caller("Caller", 1), *classes)
+        jarFor(store, "1.21.1", caller("Caller", 1, owner = "Base"), caller("Mover", 1), *classes)
+
+        val spans = service(tmp).validate(
+            ValidateRequest("mojmap", listOf(target("dismount", "run", "()V", at))),
+            listOf("1.21", "1.21.1"),
+        ).results.single().spans
+
         assertEquals("Mover#run", spans[1].movedTo)
     }
 

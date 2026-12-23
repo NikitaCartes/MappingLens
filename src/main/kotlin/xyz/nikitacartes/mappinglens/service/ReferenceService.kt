@@ -66,6 +66,8 @@ class ReferenceService(private val config: AppConfig) {
         val descriptor: String?,
         val kind: String,
         val synthetic: String? = null,
+        /** The subtype that the instruction names, see [callers]. The index does not store it. */
+        val via: String? = null,
     )
 
     /**
@@ -104,27 +106,21 @@ class ReferenceService(private val config: AppConfig) {
             val groups = available.flatMap { version ->
                 DeclarationLookup(config, version, namespace, declFallback).use { decls ->
                     targets.map { target ->
-                        // The refs index keys a member under the class that declares it, so a key
-                        // asked under a subclass is read under its declaring supertype.
+                        // A key asked under a subclass is answered for the class that declares the member.
                         val normalized = normalizeTarget(decls, target)
-                        val owner = normalized.substringBefore(':')
-                        val memberKey = normalized.substringAfter(':', "")
-                        // One read of the owner's row answers both the references and whether the key
-                        // could match at all; asking twice would inflate the same blob twice.
-                        val members = lookup.members(version, owner)
-                        val inherited = normalized != target
-                        val (resolved, candidates) = if (inherited) {
-                            false to listOf(normalized)
-                        } else {
-                            resolve(target, members)
+                        val found = callers(lookup, decls, version, normalized)
+                        val (resolved, candidates) = when {
+                            normalized != target -> false to listOf(normalized)
+                            found.isNotEmpty() -> true to emptyList()
+                            else -> resolve(target, lookup.members(version, target.substringBefore(':')).keys, decls)
                         }
                         ReferenceGroup(
                             version = version,
                             query = target,
-                            references = items(members[memberKey].orEmpty()),
+                            references = items(found),
                             resolved = resolved,
                             candidates = candidates,
-                            paths = if (depth > 1) walk(lookup, version, normalized, depth, maxPaths) else emptyList(),
+                            paths = if (depth > 1) walk(lookup, decls, version, normalized, depth, maxPaths) else emptyList(),
                         )
                     }
                 }
@@ -140,15 +136,23 @@ class ReferenceService(private val config: AppConfig) {
      * The answer a mod update needs is not "does the signature still exist" but "is the call still
      * where the mixin expects it". A call that moves from one method to another keeps every
      * signature intact, so `/exists` reports nothing and the injection point breaks in silence.
+     *
+     * [exact] reads only the calls that name the owner of [query], the way an `@At` target matches.
      */
-    fun diffReferences(from: String, to: String, query: String, namespace: String): ReferenceDiffResponse? {
+    fun diffReferences(
+        from: String,
+        to: String,
+        query: String,
+        namespace: String,
+        exact: Boolean = false,
+    ): ReferenceDiffResponse? {
         if (namespace != "yarn" && namespace != "mojmap") return null
         return Lookup(namespace).use { lookup ->
             if (!lookup.has(from) || !lookup.has(to)) return null
             DeclarationLookup(config, from, namespace, declFallback).use { declsFrom ->
                 DeclarationLookup(config, to, namespace, declFallback).use { declsTo ->
-                    val before = sites(lookup, from, normalizeTarget(declsFrom, query))
-                    val after = sites(lookup, to, normalizeTarget(declsTo, query))
+                    val before = sites(lookup, declsFrom, from, query, exact)
+                    val after = sites(lookup, declsTo, to, query, exact)
                     val removed = (before.keys - after.keys).sorted()
                     val added = (after.keys - before.keys).sorted()
                     ReferenceDiffResponse(
@@ -180,10 +184,9 @@ class ReferenceService(private val config: AppConfig) {
     }
 
     /**
-     * The key the refs index holds the member under: the owner itself when it declares
-     * `name:descriptor`, else the nearest supertype that does. A subclass that only inherits the
-     * member normalizes to that supertype, so its callers are still found; a member nothing above
-     * declares stays as it came and [resolve] reports it.
+     * The key of the declaration that [target] names: the owner itself when it declares
+     * `name:descriptor`, else the nearest supertype that does. A member nothing above declares stays
+     * as it came and [resolve] reports it.
      */
     private fun normalizeTarget(decls: DeclarationLookup, target: String): String {
         if (':' !in target) return target
@@ -198,41 +201,81 @@ class ReferenceService(private val config: AppConfig) {
     }
 
     /**
-     * Whether [target] can match this owner's row, and the keys it would match instead.
+     * Who uses the class or the member [key], over the rows of its owner and of every subtype that
+     * inherits the member.
+     *
+     * The index holds the owner that the instruction names, and `this.hurt()` names the class the
+     * call is written in. The row of the declaring class alone misses such a call. The descent stops
+     * at a class that declares the member again, because its row holds the callers of the override.
+     */
+    private fun callers(lookup: Lookup, decls: DeclarationLookup, version: String, key: String): Referrers {
+        val memberKey = key.substringAfter(':', "")
+        val own = lookup.at(version, key)
+        // A class key, a key without a descriptor and a constructor have nothing to inherit.
+        if (':' !in memberKey || memberKey.startsWith("<")) return own
+        val found = LinkedHashMap(own)
+        val seen = hashSetOf(key.substringBefore(':'))
+        val queue = ArrayDeque(decls[key.substringBefore(':')]?.subtypes.orEmpty())
+        while (queue.isNotEmpty()) {
+            val subtype = queue.removeFirst()
+            val decl = decls[subtype] ?: continue
+            if (!seen.add(subtype) || memberKey in decl.members) continue
+            queue += decl.subtypes
+            for ((referrer, count) in lookup.at(version, "$subtype:$memberKey")) {
+                found[referrer.copy(via = subtype)] = count
+            }
+        }
+        return found
+    }
+
+    /**
+     * Whether [target], which nothing references, can match at all, and the keys it would match
+     * instead. [row] holds the referenced members of its owner.
      *
      * The index is keyed by `name:descriptor`, so a member key without a descriptor never matches,
      * however real the member is. A descriptor that names no known member does not match either.
      * Both used to answer with an empty `references`, which is also what "nothing calls this" looks
      * like, so a malformed key read as a fact about the version.
      *
-     * A row the index does not hold is reported unresolved rather than as a zero: the reverse index
-     * stores only what is referenced, so a missing row is either an absent class or a class nothing
-     * mentions, and this side cannot tell the two apart.
+     * A class without a row is reported unresolved rather than as a zero: the reverse index stores
+     * only what is referenced, so a missing row is either an absent class or a class nothing
+     * mentions, and this side cannot tell the two apart. A member that the owner declares is resolved
+     * with or without a row.
      *
      * A descriptor that matches no member, under a name the owner has no other descriptor for, stays
      * resolved: that is the one case where "the member exists and nothing calls it" is as likely as
      * a wrong key, and claiming otherwise would trade one silent lie for another.
      */
-    private fun resolve(target: String, members: Map<String, Referrers>): Pair<Boolean, List<String>> {
+    private fun resolve(target: String, row: Set<String>, decls: DeclarationLookup): Pair<Boolean, List<String>> {
+        val owner = target.substringBefore(':')
         val memberKey = target.substringAfter(':', "")
-        if (members.isEmpty()) return false to emptyList()
-        if (memberKey.isEmpty() || memberKey in members) return true to emptyList()
+        if (memberKey.isEmpty()) return row.isNotEmpty() to emptyList()
+        val known = row + decls[owner]?.members.orEmpty()
+        if (memberKey in known) return true to emptyList()
         val name = memberKey.substringBefore(':')
-        val candidates = members.keys.filter { it.startsWith("$name:") }
-            .sorted().map { "${target.substringBefore(':')}:$it" }
-        return (':' in memberKey && candidates.isEmpty()) to candidates
+        val candidates = known.filter { it.startsWith("$name:") }.sorted().map { "$owner:$it" }
+        return (':' in memberKey && row.isNotEmpty() && candidates.isEmpty()) to candidates
     }
 
     /** Calling site (`owner#member`) -> the members of [query] it reaches, as `name:descriptor`. */
-    private fun sites(lookup: Lookup, version: String, query: String): Map<String, Set<String>> {
-        val members = lookup.members(version, query.substringBefore(':'))
+    private fun sites(
+        lookup: Lookup,
+        decls: DeclarationLookup,
+        version: String,
+        query: String,
+        exact: Boolean,
+    ): Map<String, Set<String>> {
         // A class query answers for all its members. Its class-level edges (a cast, a field type)
         // carry no member to report, and a `new` shows up through `<init>` anyway.
-        val wanted = if (':' in query) listOf(query.substringAfter(':')) else members.keys.filter { it.isNotEmpty() }
+        val members = when {
+            ':' !in query -> lookup.members(version, query).filterKeys { it.isNotEmpty() }
+            exact -> mapOf(query.substringAfter(':') to lookup.at(version, query))
+            else -> mapOf(query.substringAfter(':') to callers(lookup, decls, version, normalizeTarget(decls, query)))
+        }
 
         val out = HashMap<String, MutableSet<String>>()
-        for (target in wanted) {
-            for (referrer in members[target].orEmpty().keys) {
+        for ((target, referrers) in members) {
+            for (referrer in referrers.keys) {
                 val member = referrer.member ?: continue
                 out.getOrPut("${referrer.owner}#$member") { HashSet() }.add(target)
             }
@@ -296,12 +339,19 @@ class ReferenceService(private val config: AppConfig) {
      * through several chains, and one global visited-set would keep the first chain and drop the
      * rest. A frame whose own key cannot be formed ends its path, see [Referrer.descriptor].
      */
-    private fun walk(lookup: Lookup, version: String, target: String, depth: Int, maxPaths: Int): List<List<ReferenceItem>> {
+    private fun walk(
+        lookup: Lookup,
+        decls: DeclarationLookup,
+        version: String,
+        target: String,
+        depth: Int,
+        maxPaths: Int,
+    ): List<List<ReferenceItem>> {
         val paths = ArrayList<List<ReferenceItem>>()
 
         fun step(key: String, path: List<ReferenceItem>, seen: Set<String>) {
             if (paths.size >= maxPaths) return
-            val callers = lookup.at(version, key).filterKeys { it.member != null }
+            val callers = callers(lookup, decls, version, key).filterKeys { it.member != null }
             if (callers.isEmpty() || path.size >= depth) {
                 if (path.isNotEmpty()) paths.add(path.asReversed().toList())
                 return
@@ -334,11 +384,12 @@ class ReferenceService(private val config: AppConfig) {
         kind = referrer.kind,
         count = count,
         synthetic = referrer.synthetic,
+        via = referrer.via,
     )
 
     /**
-     * One request's view of the index. A version the prebuilt file covers is read a class at a time
-     * and nothing is held; any other version is scanned out of its jar and cached whole.
+     * One request's view of the index. A version the prebuilt file covers is read a class at a time,
+     * and only [rows] holds what was read; any other version is scanned out of its jar and cached whole.
      *
      * The connection lives for the request rather than for the read, because a walk asks for
      * hundreds of classes: opening one connection each costs 0.7ms a class where a shared one costs
@@ -348,13 +399,19 @@ class ReferenceService(private val config: AppConfig) {
         private val conn = ReferenceIndexStore.openReadOnly(config.databasePath)
         private val prebuilt = conn?.let { ReferenceIndexStore.built(it) }.orEmpty()
 
+        /**
+         * The rows this request read last, by version and owner. A walk and a batch read the rows of
+         * one class tree many times. The largest tree of 26.2 has 386 classes that inherit a method.
+         */
+        private val rows = lruCache<Pair<String, String>, Map<String, Referrers>>(1000)
+
         /** Whether this version can be answered at all, prebuilt or by scanning its jar. */
         fun has(version: String) =
             (version to namespace) in prebuilt || config.sources.remappedJar(version, namespace) != null
 
         fun members(version: String, owner: String): Map<String, Referrers> =
             if (conn != null && (version to namespace) in prebuilt) {
-                ReferenceIndexStore.read(conn, version, namespace, owner)
+                rows.getOrPut(version to owner) { ReferenceIndexStore.read(conn, version, namespace, owner) }
             } else {
                 index(version, namespace)[owner].orEmpty()
             }
@@ -381,7 +438,7 @@ class ReferenceService(private val config: AppConfig) {
         const val MAX_PATHS = 200
 
         private val BY_OWNER_THEN_MEMBER = compareBy<Map.Entry<Referrer, Int>>(
-            { it.key.owner }, { it.key.member ?: "" }, { it.key.synthetic ?: "" },
+            { it.key.owner }, { it.key.member ?: "" }, { it.key.synthetic ?: "" }, { it.key.via ?: "" },
         )
 
         /**

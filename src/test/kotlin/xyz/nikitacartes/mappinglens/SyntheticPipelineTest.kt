@@ -142,6 +142,22 @@ class SyntheticPipelineTest {
     }
 
     @Test
+    fun `a call through a subclass is a reference to the member it inherits`() = served {
+        suspend fun callers(key: String) = api("references/$NEW", "q" to key).json()
+            .getValue("results").jsonArray.single().jsonObject.getValue("references").jsonArray
+            .map { "${it.jsonObject.text("ownerSimple")}.${it.jsonObject.text("member")} via ${it.jsonObject.text("via")}" }
+
+        val entity = "net/minecraft/world/entity"
+        val inherited = listOf("LivingEntity.tick via $entity/LivingEntity", "Mob.wander via $entity/Mob")
+        assertEquals(inherited, callers("$entity/Entity:hurt:(I)Z"))
+        assertEquals(inherited, callers("$entity/LivingEntity:hurt:(I)Z"), "the key of a subclass asks for the same member")
+        assertEquals(
+            listOf("Entity.<init> via null", "LivingEntity.tick via null"),
+            callers("$entity/Entity:tick:()V"),
+        )
+    }
+
+    @Test
     fun `imports, annotations and static scopes are tokens`() = served {
         val tokens = api("tokens/net/minecraft/world/entity/LivingEntity", "version" to NEW, "namespace" to "mojmap")
             .json().getValue("tokens").jsonArray.map { it.jsonObject }

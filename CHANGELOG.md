@@ -3,6 +3,30 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [13.7]
+
+The index format is the same, so no reindex is needed.
+
+### Added
+- Each site of `/references` carries `via`: the subtype that the call instruction names as the owner.
+  `via` is null when the instruction names the class that declares the member. An `@At` target has to
+  name the owner that the instruction names.
+
+### Changed
+- `/references` and `/diff/references` answer a member key for the declaring class and for every
+  subtype that inherits the member. A subtype that declares the member again keeps its own callers. In
+  26.2 `Entity:getId:()I` answers with 112 sites instead of 59.
+- One calling method can appear more than once in `references`, with one entry for each owner that its
+  instructions name. `count` counts the instructions of one entry.
+- `/references` answers `resolved: true` for a member that its class declares and nothing calls.
+  `candidates` lists the declared overloads as well.
+
+### Fixed
+- `/references` with the key of a subclass finds the calls that name the subclass. Since 13.4 such a
+  key read only the calls that name the declaring class, so no key reached the other calls.
+- `/validate` compares the calls that name the owner of `at.target`. Since 13.4 `movedTo` stayed null
+  for an owner that only inherits the member.
+
 ## [13.6]
 
 This version reads the index files of the previous version, so no reindex is needed. The next `index`

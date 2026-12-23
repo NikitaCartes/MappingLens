@@ -1002,7 +1002,8 @@ paths:
       description: >
         Every site referencing each target (`q`), found by scanning the version's named jar via ASM.
         Only references to Minecraft classes in the same jar are indexed; JDK/library targets are
-        dropped. The reverse index is cached per (version, namespace) and served to every target of
+        dropped. A member key answers for the class that declares the member and for every subtype
+        that inherits the member, and `via` names that subtype. The reverse index is cached per (version, namespace) and served to every target of
         that version, so asking many targets of one version costs one scan. Descriptors here are in
         the requested namespace, so a key from this endpoint posts to `/exists` unchanged.
         Use the batch form for the `@At(target = ...)` half of a mixin: `/exists` covers the method
@@ -2039,6 +2040,13 @@ components:
             The javac lambda body the reference sits in (`lambda$tick$3`), when `member` names the
             method that lambda is written in. The lambda index moves between versions, so a mixin
             can only be written against the enclosing name.
+        via:
+          type: [string, "null"]
+          description: >
+            The subtype that the instruction names as the owner, for a member that the subtype
+            inherits. Null when the instruction names the class that declares the member. An `@At`
+            target has to name this class. A method whose instructions name several owners gives one
+            item for each owner.
     ReferenceRequest:
       type: object
       required: [targets]
@@ -2458,7 +2466,9 @@ components:
             `name:descriptor` index key, or its descriptor names no member the index knows, or the
             index holds no row for the owner. All three used to return an empty `references`, which
             is also what "nothing calls this" looks like. A key can resolve in one version of a range
-            and not in the next, so this is per group, not per request.
+            and not in the next, so this is per group, not per request. The key of a subclass that
+            only inherits the member is `false` as well, and there `references` holds the callers of
+            the declaration that `candidates` names.
         candidates:
           type: array
           description: >

@@ -312,6 +312,11 @@ data class ReferenceItem(
     val count: Int = 1,
     /** The javac lambda body the reference sits in, when [member] is the method that lambda is written in. */
     val synthetic: String? = null,
+    /**
+     * The subtype the instruction names as the owner, when it is not the class that declares the
+     * member. An `@At` target has to name this class, and [count] counts its instructions alone.
+     */
+    val via: String? = null,
 )
 
 /** The sites referencing one target in one version. */
@@ -325,7 +330,8 @@ data class ReferenceGroup(
      * answer about the target: the key carries no descriptor and so can never match a `name:descriptor`
      * index key, or the descriptor names no member the index knows, or the index has no row for the
      * owner. All three used to give an empty [references], which is also what "nothing calls this"
-     * looks like.
+     * looks like. A key that a subclass only inherits is false too, with the callers of the
+     * declaration that [candidates] names.
      */
     val resolved: Boolean = true,
     /** The keys [query] would match instead, when it did not resolve. Empty when [resolved] is true. */

@@ -138,6 +138,48 @@ class ReferenceServiceTest {
     }
 
     @Test
+    fun `callers of a member include the subtypes that inherit it and leave out an override`(@TempDir tmp: Path) {
+        fun subclass(name: String, superName: String, vararg methods: String) = emptyClass(name) {
+            visit(V1_8, ACC_PUBLIC, name, null, superName, null)
+            for (method in methods) visitMethod(ACC_PUBLIC, method, "()V", null, null).visitEnd()
+        }
+        fun caller(name: String, vararg owners: String) = emptyClass(name) {
+            visitMethod(ACC_PUBLIC or ACC_STATIC, "call", "()V", null, null).apply {
+                visitCode()
+                for (owner in owners) {
+                    visitInsn(ACONST_NULL)
+                    visitMethodInsn(INVOKEVIRTUAL, owner, "f", "()V", false)
+                }
+                visitInsn(RETURN); visitMaxs(0, 0); visitEnd()
+            }
+        }
+        val service = ReferenceService(
+            jarWith(
+                tmp, VERSION,
+                subclass("Base", "java/lang/Object", "f"), subclass("Sub", "Base"), subclass("Over", "Sub", "f"), subclass("Leaf", "Over"),
+                caller("OnBase", "Base", "Sub", "Sub"), caller("OnOver", "Over", "Leaf"),
+            ),
+        )
+        fun callers(key: String) = service.references(listOf(VERSION), listOf(key), "mojmap", depth = 2)!!.results.single()
+
+        val base = callers("Base:f:()V")
+        assertEquals(listOf(Triple("OnBase", null, 1), Triple("OnBase", "Sub", 2)), base.references.map { Triple(it.owner, it.via, it.count) })
+        assertEquals(listOf("OnBase", "OnBase"), base.paths.map { it.single().owner }, "a chain starts at the same sites")
+        assertEquals(listOf("OnOver" to null, "OnOver" to "Leaf"), callers("Over:f:()V").references.map { it.owner to it.via })
+
+        val inherited = callers("Sub:f:()V")
+        assertEquals(base.references, inherited.references)
+        assertEquals(false to listOf("Base:f:()V"), inherited.resolved to inherited.candidates)
+    }
+
+    @Test
+    fun `a declared member that nothing calls is resolved`(@TempDir tmp: Path) {
+        val service = ReferenceService(jarWith(tmp, VERSION, aBytes, bBytes, cBytes))
+        val group = service.references(listOf(VERSION), listOf("A:m:()V"), "mojmap")!!.results.single()
+        assertEquals(true to emptyList(), group.resolved to group.references)
+    }
+
+    @Test
     fun `unreferenced class has no entry`() {
         assertTrue(index.at("A").isEmpty())
     }

@@ -485,10 +485,13 @@ variant was built from.
 
 Each `references` group carries `resolved`. False means the group is not an answer about the target:
 the key carries no descriptor and can never match the `name:descriptor` the index is keyed by, or
-its descriptor names no member the index knows, or the index holds no row for the owner.
-`candidates` then lists the keys the query would have matched. All three otherwise look like
-"nothing calls this". A key may resolve in one version of a range and not in the next, which is why
-the flag sits on the group.
+its descriptor names no member the index knows, or the index holds no row for the owner and the
+owner does not declare the member. `candidates` then lists the keys the query would have matched. All
+three otherwise look like "nothing calls this". A key may resolve in one version of a range and not in
+the next, which is why the flag sits on the group.
+
+The key of a subclass that only inherits the member also answers `resolved: false`. There `candidates`
+holds the key of the declaring class, and `references` holds the callers of that declaration.
 
 `references` takes up to 25 `q` values, and `to` extends the walk to a second version. The range is
 not capped; what is capped, at 25, is how many of its versions the prebuilt reference index does not
@@ -500,10 +503,15 @@ targets in a body and are never cached. The response is `{namespace, results[]}`
 (version, target) as `{version, query, references[]}`. `cache.reference-indexes` per-version indexes
 stay in memory, eight by default, least recently used first out.
 
-The index records the owner written in the call instruction, not the class that declares the member,
-so `Level:getRespawnData` answers with nothing while `ServerLevel:getRespawnData` answers with 12
-sites. No parameter walks the hierarchy: read an empty result as "no caller names this owner", then
-ask `/hierarchy` and repeat per subtype.
+The index records the owner that the call instruction names, and `this.hurt()` names the class the
+call is written in. A member key therefore answers for the declaring class and for every subtype that
+inherits the member. `via` names that subtype. `via` is null when the instruction names the declaring
+class. In 26.2 `Entity:getId:()I` answers with 112 sites, and 53 of them carry `via`. A subtype that
+declares the member again has callers of its own, and its own key lists them.
+
+An `@At` target has to name the owner that the instruction names, so write the target with the class
+in `via`. One calling method gives one entry for each owner that its instructions name. A member that
+hundreds of subtypes inherit costs about 30ms for each version, because each subtype is a row to read.
 
 Each site carries `count`, the number of instructions in it that hit the target, which is what
 `@At(ordinal = N)` numbers `0 .. count-1`. A call written inside a lambda reports `member` as the

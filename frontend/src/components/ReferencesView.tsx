@@ -73,6 +73,7 @@ export function ReferencesView({ tab }: { tab: ViewTab }) {
                     {item.descriptor}
                   </span>
                 )}
+                {item.via && <span className="hint"> via {item.via.slice(item.via.lastIndexOf("/") + 1)}</span>}
               </span>
             </List.Item>
           )}

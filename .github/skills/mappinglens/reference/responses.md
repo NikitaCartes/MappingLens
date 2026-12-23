@@ -228,16 +228,16 @@ change is sometimes invisible in `members[].intermediaryDescriptor`.
   {"version": "26.1", "query": "net/minecraft/server/level/ServerLevel", "references": [
     {"owner": "net/minecraft/advancements/AdvancementRewards", "ownerSimple": "AdvancementRewards",
      "member": "grant", "descriptor": "(Lnet/minecraft/server/level/ServerPlayer;)V", "kind": "method",
-     "count": 2, "synthetic": null}
+     "count": 2, "synthetic": null, "via": null}
   ],
    "resolved": true, "candidates": [],
    "paths": [
     [{"owner": "net/minecraft/server/PlayerAdvancements", "ownerSimple": "PlayerAdvancements",
       "member": "award", "descriptor": "(Lnet/minecraft/advancements/AdvancementHolder;Ljava/lang/String;)Z",
-      "kind": "method", "count": 1, "synthetic": null},
+      "kind": "method", "count": 1, "synthetic": null, "via": null},
      {"owner": "net/minecraft/advancements/AdvancementRewards", "ownerSimple": "AdvancementRewards",
       "member": "grant", "descriptor": "(Lnet/minecraft/server/level/ServerPlayer;)V",
-      "kind": "method", "count": 2, "synthetic": null}]
+      "kind": "method", "count": 2, "synthetic": null, "via": null}]
   ]}
 ]}
 ```

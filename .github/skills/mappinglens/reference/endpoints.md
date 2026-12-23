@@ -303,15 +303,17 @@ anchors and `fabric.mod.json` constraints are out of scope.
   owner, which is either an absent class or a class nothing mentions. `candidates` then lists the
   keys the query would have matched, ready to re-send. A key can resolve in one version of a range
   and not in the next, so check it per group.
+- One `resolved: false` group does carry an answer: the key of a subclass that only inherits the
+  member. `candidates` holds the key of the declaring class, and `references` holds the callers of
+  that declaration.
 - `/history` takes `owner:name` and resolves it; here the same two-segment key never matches. That is
   the one arity difference in the API.
-- `q` matches the owner written in the call instruction, not the class that declares the member. A
-  call to an inherited method carries the subclass the caller holds, so
-  `net/minecraft/world/level/Level:getRespawnData` returns no sites while
-  `net/minecraft/server/level/ServerLevel:getRespawnData` returns 12. An empty `references` for a
-  member is not proof that nothing calls it. No parameter walks the hierarchy: ask `/hierarchy` for
-  the subtypes, then repeat the query for the subclass that callers hold. `/exists` reports the same
-  asymmetry from the other side, as `reason: "inherited"`.
+- A member key answers for the class that declares the member and for every subtype that inherits the
+  member. Do not repeat the query for each subtype. A subtype that declares the member again has
+  callers of its own: ask for its key to list them.
+- `via` names the subtype that the call instruction names as the owner. `via` is null when the
+  instruction names the declaring class. **Write `@At(target = ...)` with the class in `via`**, because
+  Mixin compares the owner of the instruction.
 - `to`: the far end of a version range whose near end is `{version}`. Either bound may be the older
   one. Omit it to ask one version. The range is not capped; what is capped, at 25, is how many of its
   versions the prebuilt reference index does not cover, because each of those costs a jar scan.
@@ -325,11 +327,12 @@ anchors and `fabric.mod.json` constraints are out of scope.
 - Returns `{namespace, results[]}`: one entry per (version, target) as
   `{version, query, references[], resolved, candidates[]}`, versions oldest first and targets in
   request order. `resolved: true` with an empty `references` is the honest "no site calls this".
-- Each referencing site is `{owner, ownerSimple, member, descriptor, kind, count, synthetic}` (the
+- Each referencing site is `{owner, ownerSimple, member, descriptor, kind, count, synthetic, via}` (the
   enclosing method, or the class header). Only references to Minecraft classes in the same jar are
   indexed; JDK and library targets are dropped.
 - `count` is how many instructions in that site hit the target. `@At(ordinal = N)` numbers them
-  `0 .. count-1`, so `count: 2` means two injection points in one method.
+  `0 .. count-1`, so `count: 2` means two injection points in one method. A method whose instructions
+  name several owners gives one entry for each owner, and each entry has its own `count`.
 - `synthetic` names the javac lambda body the call sits in (`lambda$stopSleeping$9`) while `member`
   names the method that lambda is written in. The lambda index moves between versions; write the
   mixin against `member`.

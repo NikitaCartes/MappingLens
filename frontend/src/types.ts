@@ -182,6 +182,7 @@ export interface ReferenceItem {
   member?: string | null;
   descriptor?: string | null;
   kind: string; // class | method | field
+  via?: string | null; // the subtype that the call names instead of the declaring class
 }
 
 export interface ReferenceGroup {

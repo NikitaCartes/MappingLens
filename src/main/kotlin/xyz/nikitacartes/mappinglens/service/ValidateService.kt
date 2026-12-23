@@ -144,7 +144,7 @@ class ValidateService(
             // `name:descriptor` key), so there is nothing to pair: the in-class holder stands, and
             // a call that left the class stays unpaired (null) rather than mispaired.
             if (target.at!!.target.count { it == ':' } == 1) return@mapIndexed verdict.copy(reason = "at-without-descriptor")
-            val diff = references.diffReferences(from, versions[i], target.at!!.target, namespace)
+            val diff = references.diffReferences(from, versions[i], target.at!!.target, namespace, exact = true)
                 ?: return@mapIndexed verdict.copy(reason = "no-named-jar")
             val paired = diff.changes.moved.firstOrNull { it.from == site }?.to
             if (paired == null) verdict.copy(reason = "unpaired") else verdict.copy(movedTo = paired)
