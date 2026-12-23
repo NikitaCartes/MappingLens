@@ -6,6 +6,7 @@ import xyz.nikitacartes.mappinglens.db.tables.VersionTable
 import xyz.nikitacartes.mappinglens.model.BodyHashEntry
 import xyz.nikitacartes.mappinglens.model.BodyHashResponse
 import xyz.nikitacartes.mappinglens.model.BodyHashSpan
+import xyz.nikitacartes.mappinglens.routes.normalizeClassName
 import org.jetbrains.exposed.sql.Database
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
 import org.jetbrains.exposed.sql.selectAll
@@ -41,7 +42,7 @@ class BodyHashService(private val config: AppConfig, private val db: Database) {
 
     /** `owner:name` or `owner:name:descriptor`; an overload set without a descriptor hashes as one. */
     private class Target(val query: String) {
-        val owner: String = query.substringBefore(':')
+        val owner: String = normalizeClassName(query.substringBefore(':'))
         val name: String = query.substringAfter(':', "").substringBefore(':')
         val descriptor: String? = query.substringAfter(':', "").substringAfter(':', "").ifEmpty { null }
     }

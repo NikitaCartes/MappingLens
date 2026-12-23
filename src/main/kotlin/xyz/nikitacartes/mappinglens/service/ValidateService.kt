@@ -6,6 +6,8 @@ import xyz.nikitacartes.mappinglens.model.ValidateRequest
 import xyz.nikitacartes.mappinglens.model.ValidateResponse
 import xyz.nikitacartes.mappinglens.model.ValidateSpan
 import xyz.nikitacartes.mappinglens.model.ValidateTarget
+import xyz.nikitacartes.mappinglens.routes.normalizeClassName
+import xyz.nikitacartes.mappinglens.routes.normalizeKey
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
@@ -53,9 +55,15 @@ class ValidateService(
     )
 
     fun validate(request: ValidateRequest, versions: List<String>, collapseMode: String = "verdict"): ValidateResponse {
+        val targets = request.targets.map { target ->
+            target.copy(
+                owner = normalizeClassName(target.owner),
+                at = target.at?.let { it.copy(target = normalizeKey(it.target)) },
+            )
+        }
         // Version by version, because one jar open answers every target of that version.
-        val perVersion = versions.map { version -> checkAll(version, request.namespace, request.targets) }
-        val results = request.targets.mapIndexed { i, target ->
+        val perVersion = versions.map { version -> checkAll(version, request.namespace, targets) }
+        val results = targets.mapIndexed { i, target ->
             val verdicts = locateMoves(versions, perVersion.map { it[i] }, target, request.namespace)
             ValidateEntry(target.id, collapse(versions.zip(verdicts), collapseMode))
         }

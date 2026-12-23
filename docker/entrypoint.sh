@@ -6,7 +6,8 @@
 #   1. Update the four mapping checkouts.
 #   2. New Minecraft version -> build mojmap, without waiting for yarn.
 #   3. Yarn missing or older than the published build -> build yarn.
-#   4. Index what the artifact store gained or changed since the last successful index.
+#   4. Index what the artifact store gained or changed since the last successful index. An update of
+#      the image counts as a change, because a new indexer can read more from the same files.
 #   5. Restart serve if the index changed, then sleep.
 #
 # Steps 2 and 3 only build. Step 4 is the only step that indexes, and it compares the store against
@@ -172,29 +173,22 @@ run_gitcraft() {
 	run env _JAVA_OPTIONS="$GITCRAFT_JAVA_OPTS" ./gradlew --no-daemon run --args="--preset=/opt/presets/$preset.args $GITCRAFT_VERSION_FILTER $*"
 }
 
-# The indexer skips versions that are already in the database, so a plain run picks up exactly the
-# versions the database does not hold yet, and an empty database means every version in the store.
+# The indexer records the files it read for each version. A plain run reads the versions that are not
+# in the database, the versions whose files changed, and the versions that an indexer with another row
+# format wrote. An empty database means every version in the store.
 reindex() { run java $INDEX_JAVA_OPTS -jar "$JAR" index -config="$CONF" -refs="$REFS" -decl="$DECL"; }
 
-# A version already in the database is not re-read by a plain run, so a rebuilt version needs
-# -force, and -versions restricts the rebuild to the versions given.
-reindex_versions() {
-	run java $INDEX_JAVA_OPTS -jar "$JAR" index -config="$CONF" -refs="$REFS" -decl="$DECL" -force "-versions=$(printf '%s' "$1" | paste -sd, -)"
-}
+# Changes with every build of the image, so an update of the image runs each indexer once.
+JAR_SUM=$(sha1sum "$JAR" | cut -d' ' -f1)
 
-# The mapping file names of the artifact store, which is what the indexer reads for a version. A
-# version gains a file when its mojmap or its intermediary lands, and a new yarn build is a new file
-# name, so every change the indexer cares about is a change in this listing.
-store_state() { ls "$MAPPINGLENS_ARTIFACT_STORE/mappings" 2>/dev/null | sort; }
-
-# The version id a mapping file name belongs to. Names that are not one of the three forms are not
-# mappings this indexer reads, and are dropped.
-mapping_versions() {
-	sed -n \
-		-e 's/-yarn-build\.[0-9][0-9]*\.tiny$//p' \
-		-e 's/-\(client-\|server-\)\{0,1\}moj\.tiny$//p' \
-		-e 's/-intermediary\.tiny$//p' \
-		| sort -u
+# Everything a plain run depends on: the program, and the name and the size of the mappings and the
+# jars. The listing takes a few seconds, against the start of a JVM in every cycle.
+store_state() {
+	echo "$JAR_SUM"
+	find -H "$MAPPINGLENS_ARTIFACT_STORE/mappings" "$MAPPINGLENS_ARTIFACT_STORE/mc-versions" \
+		"$MAPPINGLENS_ARTIFACT_STORE/decompiled" "$MAPPINGLENS_ARTIFACT_STORE/remapped-mc" \
+		"$MAPPINGLENS_INTERMEDIARY" "$MAPPINGLENS_UNOBFUSCATED_INTERMEDIARY" \
+		-type f \( -name '*.tiny' -o -name '*.jar' \) -printf '%p %s\n' 2>/dev/null | sort
 }
 
 # The only step that indexes. A build writes files into the store, and this compares the store
@@ -203,33 +197,15 @@ mapping_versions() {
 # an error when a version failed. The snapshot then stays as it was, so the next cycle tries again.
 sync_index() {
 	store_state > /tmp/store.now
-	if [ ! -s /tmp/store.now ]; then
+	if ! grep -q "^$MAPPINGLENS_ARTIFACT_STORE/mappings/" /tmp/store.now; then
 		log "artifact store holds no mappings, nothing to index"
 		return 1
 	fi
 	# Nothing landed since the last successful index, and the database is where it was left.
 	[ -f "$MAPPINGLENS_DB_PATH" ] && cmp -s "$STATE/store.files" /tmp/store.now && return 1
 
-	# Versions whose mapping files are new since the last successful index. Without a snapshot every
-	# version is new, and the plain run below already covers all of them, so the forced run is left
-	# out rather than given a command line of a thousand version names.
-	complete=true
-	changed=
-	[ -f "$STATE/store.files" ] && changed=$(comm -13 "$STATE/store.files" /tmp/store.now | mapping_versions)
-
-	# The forced run first, because a plain run skips a version that is already in the database. This
-	# is what repairs a version indexed from yarn alone, before its mojmap landed: the plain run can
-	# never see that version again, and until now nothing else looked at it either.
-	if [ -n "$changed" ]; then
-		log "changed in the store: $(printf '%s' "$changed" | paste -sd' ' -)"
-		reindex_versions "$changed" || complete=false
-	fi
-	# Then the plain run, which adds every version the database still lacks. It is the net under an
-	# index run that died halfway and under a deleted database, neither of which shows up as a change
-	# in the store.
-	reindex || complete=false
-
-	if [ "$complete" = true ]; then
+	log "the store or the image changed, indexing"
+	if reindex; then
 		cp /tmp/store.now "$STATE/store.files"
 	else
 		log "index run incomplete, retrying next cycle"
@@ -241,7 +217,8 @@ sync_index() {
 # The resource explorer, which reads a clone of misode/mcmeta. MCMETA_BRANCHES names the branches
 # to clone, and an empty value turns the feature off: no clone is made and no index is built.
 # The clone carries no working tree, because every read goes through git plumbing.
-# The index is rebuilt whole whenever a branch tip moves, which takes under two minutes.
+# The index is rebuilt whole whenever a branch tip moves or the image is updated, which takes under
+# two minutes.
 sync_resources() {
 	[ -n "$MCMETA_BRANCHES" ] || return 1
 
@@ -256,11 +233,14 @@ sync_resources() {
 	fi
 	run git -C "$MAPPINGLENS_MCMETA_REPO" fetch --no-tags --quiet origin || log "mcmeta fetch failed"
 
-	tips=$(git -C "$MAPPINGLENS_MCMETA_REPO" for-each-ref \
-		--format='%(objectname) %(refname)' refs/remotes/origin refs/heads | sha1sum | cut -d' ' -f1)
+	tips=$({
+		echo "$JAR_SUM"
+		git -C "$MAPPINGLENS_MCMETA_REPO" for-each-ref \
+			--format='%(objectname) %(refname)' refs/remotes/origin refs/heads
+	} | sha1sum | cut -d' ' -f1)
 	[ "$tips" = "$(cat "$STATE/mcmeta.tips" 2>/dev/null)" ] && return 1
 
-	log "mcmeta changed, rebuilding the resource index"
+	log "mcmeta or the image changed, rebuilding the resource index"
 	run java $INDEX_JAVA_OPTS -jar "$JAR" index-resources -config="$CONF" -fts="$MCMETA_FTS" || return 1
 	printf '%s\n' "$tips" > "$STATE/mcmeta.tips"
 }

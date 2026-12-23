@@ -3,6 +3,59 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [13.8]
+
+Every version has to be read again. An `index` run finds those versions by itself, and the container
+starts the run after the update. The run takes about an hour for 513 versions, estimated from ten, and
+continues after an interruption. The server answers from the old rows until the run has read a version.
+A comparison between two versions is not reliable before the end of the run. `index -versions=<...>`
+limits a manual run. The main index grows by about 6%, and the search index by about 7%. The new
+`mappinglens-sources.db` takes about 0.8 GB, estimated from ten versions.
+
+### Added
+- `GET /api/v1/search/source` finds text in the decompiled sources, in one version or in all of them.
+  Each result names the versions whose copy of the file matches. The explorer has the same search under
+  the type "Source text".
+- `/diff` lists the declarations with other modifiers in `accessChanged`, with `oldAccess` and
+  `newAccess`. `summary` counts them, and `changeType=access` keeps that list alone. A mixin or an
+  access widener can break on such a change, although the name and the descriptor stay the same.
+- `/compare` carries `access`, the modifiers of the class and of each member.
+- `/versions` carries `dataVersion`, `resourcePackVersion`, `dataPackVersion` and `javaVersion`. The
+  explorer shows them under the version.
+- `/health` carries `version`, the version of the program. The specification carries the same number.
+
+### Changed
+- `index` records the files that it read for each version. A later run reads a version again when a new
+  yarn build, a new jar or a new intermediary file appears, so `-force` is not needed for that.
+- The container runs both indexers once after an update of the image, and also when a jar or an
+  intermediary file of the store changes.
+- `serve` adds the columns that an index of an earlier version lacks. Before, every request failed
+  until the next `index` run.
+- A patch without `limit` holds every changed file. Before, the default of 5000 files cut a patch
+  between distant versions.
+- In a version range, `/exists` answers a version without a named jar with empty `results` and
+  `reason: "no-jar"`. Before, one such version made the whole request answer `404`.
+- `/resources/search` answers `404 version_not_found` for an unknown version.
+- The names in `/exists`, `/references`, `/validate`, `/bodyhash`, `/translate`, `/compare` and
+  `/diff` can have dots: `net.minecraft.world.entity.Entity.Pose` works as copied from Java source.
+
+### Fixed
+- A method that overrides another one has its Yarn and Intermediary names. Before, the index had no
+  names for `LivingEntity#tick`, because the mapping files name a method only where the method is
+  declared first.
+- `/diff` between an obfuscated version and an unobfuscated version pairs the members. Before, `25w45a`
+  against `25w45a_unobfuscated` reported 49,346 added and 49,395 removed methods. Now the answer is 3
+  removed classes and 4 methods with other modifiers.
+- Classes and members that keep their official name have that name in Yarn and Intermediary as well.
+  Classes that only the jar lists are in the index, for example `GpuQuery` in 1.21.11.
+- `/search?type=class` finds a nested class by `Outer.Inner`, and `type=all` lists that class first.
+- `/translate` answers an intermediary method name with the class that declares the method.
+- A jar that lands after the start of the server is found without a restart.
+- The explorer shows a version that has no Mojmap in Yarn. Before, the tree of 1.14 listed Intermediary
+  names, and a comparison with 1.14 failed.
+- The symbol changes in the explorer show the class of each member and the total of each list, with
+  one page each for classes, methods and fields. Before, the first 500 entries hid the rest.
+
 ## [13.7]
 
 The index format is the same, so no reindex is needed.

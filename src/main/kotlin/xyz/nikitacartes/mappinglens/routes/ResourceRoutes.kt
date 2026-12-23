@@ -82,7 +82,7 @@ fun Route.resourceRoutes(resourceService: ResourceService) {
         val limit = call.intQuery("limit", 50, 1, 500) ?: return@get
         val version = call.request.queryParameters["version"]
         val r = resourceService.search(q, type, version, limit)
-        if (r == null) call.disabled() else call.respond(r)
+        if (r == null) call.versionNotFound(version.orEmpty()) else call.respond(r)
     }
 }
 

@@ -77,7 +77,7 @@ class TranslationService(private val db: Database, private val versionService: V
     private fun lookupClass(versionRowId: Int, name: String, from: String, to: String): TranslateResponse? {
         val col = nameColumnClass(from)
         val row = ClassTable.selectAll()
-            .where { (ClassTable.versionId eq versionRowId) and (col eq name) }
+            .where { (ClassTable.versionId eq versionRowId) and (col eq normalizeClassName(name)) }
             .firstOrNull() ?: return null
         val outName = readClassName(row, to)
         return TranslateResponse(
@@ -96,7 +96,8 @@ class TranslationService(private val db: Database, private val versionService: V
     ): TranslateResponse? {
         // Splits owner#member
         val splitIdx = name.lastIndexOfAny(charArrayOf('#', '.'))
-        val (owner, member) = if (splitIdx > 0) name.substring(0, splitIdx) to name.substring(splitIdx + 1) else null to name
+        val (owner, member) =
+            if (splitIdx > 0) normalizeClassName(name.substring(0, splitIdx)) to name.substring(splitIdx + 1) else null to name
 
         val nameCol = nameColumnMember(cols, from)
         val ownerCol = nameColumnClass(from)
@@ -106,6 +107,9 @@ class TranslationService(private val db: Database, private val versionService: V
                 (cols.versionId eq versionRowId) and (nameCol eq member) and
                     (if (owner != null) (ownerCol eq owner) else Op.TRUE)
             }
+            // An override carries the names of the declaration, so the declaration is the answer
+            // for a name without an owner.
+            .apply { if (cols == MethodTable) orderBy(MethodTable.overrides to SortOrder.ASC, MethodTable.id to SortOrder.ASC) }
             .limit(1).firstOrNull() ?: return null
 
         fun qualify(ownerName: String?, memberName: String?): String? =

@@ -7,6 +7,12 @@ object VersionTable : IntIdTable("versions") {
     val releaseType = text("release_type")
     val releaseTime = text("release_time").nullable()
     val protocolVersion = integer("protocol_version").nullable()
+
+    // The other numbers of the `version.json` in the game jar. Null on a version from before 18w47b.
+    val dataVersion = integer("data_version").nullable()
+    val resourcePackVersion = text("resource_pack_version").nullable()
+    val dataPackVersion = text("data_pack_version").nullable()
+    val javaVersion = integer("java_version").nullable()
     val indexedAt = text("indexed_at")
     val hasYarn = bool("has_yarn").default(false)
     val hasMojmap = bool("has_mojmap").default(false)
@@ -30,6 +36,11 @@ object VersionTable : IntIdTable("versions") {
     val classCount = long("class_count").nullable()
     val methodCount = long("method_count").nullable()
     val fieldCount = long("field_count").nullable()
+
+    // The files this version was read from, one for each line, and the format of the rows. The
+    // indexer writes it last, so a null marks a version whose run did not finish. A version with a
+    // file or a format that is not listed here is read again. See GitCraftStore.inputs.
+    val inputs = text("inputs").nullable()
 }
 
 object ClassTable : IntIdTable("classes") {
@@ -43,6 +54,9 @@ object ClassTable : IntIdTable("classes") {
 
     // Yarn<->Mojmap correspondence side: both | yarn_only | mojmap_only (see CorrespondenceResolver).
     val presence = text("presence").nullable()
+
+    // The access flags of the class file. Null when the store held no jar of the version.
+    val access = integer("access").nullable()
 
     init {
         // Cross-version class diff joins on (version_id, intermediary_name). The standalone
@@ -78,6 +92,9 @@ sealed class MemberTable(name: String, val kind: String) : IntIdTable(name) {
     val mojmapName = text("mojmap_name").nullable()
     val simpleName = text("simple_name").nullable().index()
 
+    /** The access flags of the class file. Null when the store held no jar of the version. */
+    val access = integer("access").nullable()
+
     init {
         index(isUnique = false, versionId, intermediaryName, intermediaryDesc)
         index(isUnique = false, versionId, mojmapName, obfDesc)
@@ -99,7 +116,10 @@ fun stableMemberName(qualifier: String = ""): String =
 fun stableMemberDesc(qualifier: String = ""): String =
     "IFNULL(${qualifier}stable_desc, ${qualifier}obf_desc)"
 
-object MethodTable : MemberTable("methods", "method")
+object MethodTable : MemberTable("methods", "method") {
+    /** True for a method that takes its intermediary name from the declaration in a supertype. */
+    val overrides = bool("overrides").nullable()
+}
 
 object FieldTable : MemberTable("fields", "field")
 

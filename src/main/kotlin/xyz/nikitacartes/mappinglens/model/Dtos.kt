@@ -15,6 +15,13 @@ data class VersionInfo(
     val releaseType: String,
     val releaseTime: String? = null,
     val protocolVersion: Int? = null,
+    /** The number that worlds and data fixers carry, `world_version` in `version.json`. */
+    val dataVersion: Int? = null,
+    /** The `pack_format` of a resource pack and of a data pack. Has a minor part since 25w31a. */
+    val resourcePackVersion: String? = null,
+    val dataPackVersion: String? = null,
+    /** The Java version the game needs. Null before 21w19a, which is the first to name one. */
+    val javaVersion: Int? = null,
     val hasYarn: Boolean,
     val hasMojmap: Boolean,
     val hasIntermediary: Boolean,
@@ -29,6 +36,8 @@ data class VersionInfo(
 @Serializable
 data class HealthResponse(
     val status: String,
+    /** The version of the program. */
+    val version: String,
     /** Indexed versions, variants included. */
     val versions: Long,
     val latestRelease: String? = null,
@@ -97,6 +106,35 @@ data class SearchResponse(
     val results: List<SearchResultEntry>,
 )
 
+/** One line of a source file that holds the phrase. */
+@Serializable
+data class SourceSearchLine(val line: Int, val text: String)
+
+@Serializable
+data class SourceSearchHit(
+    val path: String,
+    val `class`: String,
+    /** The oldest and the newest version whose copy of this file holds the phrase. */
+    val firstVersion: String,
+    val lastVersion: String,
+    /** How many versions hold it. Fewer than the range has when the phrase left the file and came back. */
+    val versions: Int,
+    /** The occurrences in the file of the requested version, or of [lastVersion]. */
+    val matches: Int,
+    /** The first lines of those occurrences. */
+    val lines: List<SourceSearchLine>,
+)
+
+@Serializable
+data class SourceSearchResponse(
+    val query: String,
+    val namespace: String,
+    val version: String? = null,
+    /** Every file that matches, and not only the page in [results]. */
+    val totalFiles: Int,
+    val results: List<SourceSearchHit>,
+)
+
 @Serializable
 data class TranslateInput(val name: String, val namespace: String)
 
@@ -152,6 +190,9 @@ data class DiffEntryItem(
     val intermediaryDescriptor: String? = null,
     val oldName: String? = null,
     val newName: String? = null,
+    /** The modifiers on both sides, such as `private final`. Present in `accessChanged` alone. */
+    val oldAccess: String? = null,
+    val newAccess: String? = null,
 )
 
 @Serializable
@@ -159,6 +200,8 @@ data class DiffChanges(
     val added: List<DiffEntryItem>,
     val removed: List<DiffEntryItem>,
     val renamed: List<DiffEntryItem>,
+    /** Declarations with other modifiers. One that also got a new name is in [renamed] too. */
+    val accessChanged: List<DiffEntryItem> = emptyList(),
 )
 
 @Serializable
@@ -166,12 +209,15 @@ data class DiffSummary(
     val classesAdded: Int = 0,
     val classesRemoved: Int = 0,
     val classesRenamed: Int = 0,
+    val classesAccessChanged: Int = 0,
     val methodsAdded: Int = 0,
     val methodsRemoved: Int = 0,
     val methodsRenamed: Int = 0,
+    val methodsAccessChanged: Int = 0,
     val fieldsAdded: Int = 0,
     val fieldsRemoved: Int = 0,
     val fieldsRenamed: Int = 0,
+    val fieldsAccessChanged: Int = 0,
 )
 
 @Serializable
@@ -436,6 +482,8 @@ data class ExistsResponse(
     val version: String,
     val namespace: String,
     val results: List<ExistsResult>,
+    /** Why [results] is empty: `no-jar` when a version of the range has no jar in this namespace. */
+    val reason: String? = null,
 )
 
 /** One member matched in a history span. Overloads share a name, so a span can hold several. */
@@ -541,6 +589,8 @@ data class CompareMember(
     val yarn: String? = null,
     val mojmap: String? = null,
     val status: String, // matched | yarnOnly | mojmapOnly | unmappedYarn | synthetic | initializer
+    /** The modifiers, such as `private final`, or null when the index holds none. */
+    val access: String? = null,
 )
 
 @Serializable
@@ -553,6 +603,8 @@ data class CompareResponse(
     val yarnClass: String? = null,
     val mojmapClass: String? = null,
     val presence: String? = null, // both | yarn_only | mojmap_only
+    /** The modifiers of the class, such as `public abstract`. */
+    val access: String? = null,
     val members: List<CompareMember>,
 )
 

@@ -26,7 +26,7 @@ object UnobfuscatedJarScanner {
             while (it.hasMoreElements()) {
                 val e = it.nextElement()
                 if (e.isDirectory || !e.name.endsWith(".class")) continue
-                if (e.name == "module-info.class" || e.name.endsWith("/package-info.class")) continue
+                if (e.name == "module-info.class") continue
                 zip.getInputStream(e).use { stream ->
                     val reader = ClassReader(stream)
                     val collector = ClassCollector(names)

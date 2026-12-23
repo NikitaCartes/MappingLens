@@ -6,10 +6,12 @@ import xyz.nikitacartes.mappinglens.db.DeclarationIndexStore
 import xyz.nikitacartes.mappinglens.db.JarStamps
 import xyz.nikitacartes.mappinglens.db.ReferenceIndexStore
 import xyz.nikitacartes.mappinglens.db.SearchIndex
+import xyz.nikitacartes.mappinglens.db.SourceSearchStore
 import xyz.nikitacartes.mappinglens.service.ReferenceService
 import xyz.nikitacartes.mappinglens.db.tables.*
 import org.jetbrains.exposed.sql.*
 import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
+import org.jetbrains.exposed.sql.statements.UpdateBuilder
 import org.jetbrains.exposed.sql.transactions.TransactionManager
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.slf4j.LoggerFactory
@@ -64,13 +66,14 @@ class IngestPipeline(private val config: AppConfig) {
         }
 
         if (!force) {
-            // Resume: skip versions already indexed (each version row is committed atomically with its
-            // data, so its presence means it's complete). Re-run with -force to rebuild everything.
-            val alreadyIndexed = transaction {
-                VersionTable.selectAll().map { it[VersionTable.versionId] }.toSet()
+            // Resume: skip the versions that were read from the files the store holds now. A version
+            // whose run did not finish has no recorded inputs, and neither has one that an earlier
+            // release indexed. Re-run with -force to rebuild everything.
+            val indexed = transaction {
+                VersionTable.selectAll().associate { it[VersionTable.versionId] to it[VersionTable.inputs]?.lines().orEmpty().toSet() }
             }
             val before = targets.size
-            targets = targets.filter { it !in alreadyIndexed }
+            targets = targets.filter { version -> indexed[version]?.containsAll(store.inputs(version)) != true }
             if (before != targets.size) log.info("Skipping {} already-indexed versions", before - targets.size)
         }
 
@@ -79,14 +82,16 @@ class IngestPipeline(private val config: AppConfig) {
         val known = allSorted.toSet()
         val failed = mutableListOf<String>()
         SearchIndex.openWritable(config.databasePath).use { search ->
-            for (version in targets) {
-                try {
-                    ingestVersion(version, rankOf[version], variantBase(version, known), search)
-                    search.commit()
-                } catch (e: Exception) {
-                    search.rollback()
-                    log.error("Failed to index version {}: {}", version, e.message, e)
-                    failed += version
+            SourceSearchStore.openWritable(config.databasePath).use { sources ->
+                for (version in targets) {
+                    try {
+                        ingestVersion(version, rankOf[version], variantBase(version, known), search, sources)
+                    } catch (e: Exception) {
+                        search.rollback()
+                        sources.rollback()
+                        log.error("Failed to index version {}: {}", version, e.message, e)
+                        failed += version
+                    }
                 }
             }
             backfillSearchIndex(search)
@@ -278,8 +283,10 @@ class IngestPipeline(private val config: AppConfig) {
         elementType: String,
     ): Long {
         var n = 0L
+        val intermediary =
+            if (elementType == "method") "CASE WHEN m.overrides THEN NULL ELSE m.intermediary_name END" else "m.intermediary_name"
         conn.prepareStatement(
-            "SELECT m.id, m.yarn_name, m.mojmap_name, m.intermediary_name, m.obf_name, m.simple_name, " +
+            "SELECT m.id, m.yarn_name, m.mojmap_name, $intermediary, m.obf_name, m.simple_name, " +
                 "c.yarn_name, c.mojmap_name, c.intermediary_name " +
                 "FROM ${elementType}s m JOIN classes c ON c.id = m.class_id WHERE m.version_id = ?"
         ).use { q ->
@@ -347,7 +354,13 @@ class IngestPipeline(private val config: AppConfig) {
     private fun variantBase(version: String, known: Set<String>): String? =
         version.removeSuffix("_unobfuscated").takeIf { it != version && it in known }
 
-    private fun ingestVersion(version: String, sortRank: Int?, variantBase: String?, search: java.sql.Connection) {
+    private fun ingestVersion(
+        version: String,
+        sortRank: Int?,
+        variantBase: String?,
+        search: java.sql.Connection,
+        sources: java.sql.Connection,
+    ) {
         val src = store.resolve(version)
         if (!src.hasAny) {
             log.warn("Skipping {} (no resolvable mappings)", version)
@@ -355,6 +368,8 @@ class IngestPipeline(private val config: AppConfig) {
         }
 
         log.info("Indexing {}", version)
+        // Listed before they are read, so a file that lands in between counts as new next time.
+        val inputFiles = store.inputs(version)
         val unified = store.parseUnified(version)
         log.info("  unified classes: {}", unified.size)
 
@@ -362,7 +377,7 @@ class IngestPipeline(private val config: AppConfig) {
         val now = Instant.now().toString()
         val classifiedType = meta?.releaseType ?: classifyReleaseType(version)
         val release = meta?.releaseTime
-        val protocol = store.protocolVersion(version)
+        val game = store.gameInfo(version)
 
         val existingId = transaction {
             VersionTable.selectAll().where { VersionTable.versionId eq version }
@@ -374,6 +389,26 @@ class IngestPipeline(private val config: AppConfig) {
         val methods = unified.sumOf { it.methods.size }.toLong()
         val fields = unified.sumOf { it.fields.size }.toLong()
 
+        fun describe(row: UpdateBuilder<*>) {
+            row[VersionTable.releaseType] = classifiedType
+            row[VersionTable.releaseTime] = release
+            row[VersionTable.protocolVersion] = game?.protocolVersion
+            row[VersionTable.dataVersion] = game?.dataVersion
+            row[VersionTable.resourcePackVersion] = game?.resourcePackVersion
+            row[VersionTable.dataPackVersion] = game?.dataPackVersion
+            row[VersionTable.javaVersion] = game?.javaVersion
+            row[VersionTable.indexedAt] = now
+            row[VersionTable.sortIndex] = sortRank
+            row[VersionTable.hasYarn] = src.hasYarn
+            row[VersionTable.hasMojmap] = src.hasMojmap
+            row[VersionTable.hasIntermediary] = src.hasIntermediaryNames
+            row[VersionTable.variantOf] = variantBase
+            row[VersionTable.classCount] = classes
+            row[VersionTable.methodCount] = methods
+            row[VersionTable.fieldCount] = fields
+            row[VersionTable.inputs] = null
+        }
+
         transaction {
             // Replace existing data (idempotent re-index)
             val versionRowId = if (existingId != null) {
@@ -381,36 +416,12 @@ class IngestPipeline(private val config: AppConfig) {
                 FieldTable.deleteWhere { FieldTable.versionId eq existingId }
                 ClassTable.deleteWhere { ClassTable.versionId eq existingId }
                 SourceFileTable.deleteWhere { SourceFileTable.versionId eq existingId }
-                VersionTable.update({ VersionTable.id eq existingId }) {
-                    it[releaseTime] = release
-                    it[releaseType] = classifiedType
-                    it[protocolVersion] = protocol
-                    it[indexedAt] = now
-                    it[sortIndex] = sortRank
-                    it[hasYarn] = src.hasYarn
-                    it[hasMojmap] = src.hasMojmap
-                    it[hasIntermediary] = src.hasIntermediaryNames
-                    it[variantOf] = variantBase
-                    it[classCount] = classes
-                    it[methodCount] = methods
-                    it[fieldCount] = fields
-                }
+                VersionTable.update({ VersionTable.id eq existingId }) { describe(it) }
                 existingId
             } else {
                 VersionTable.insertAndGetId {
                     it[versionId] = version
-                    it[releaseType] = classifiedType
-                    it[releaseTime] = release
-                    it[protocolVersion] = protocol
-                    it[indexedAt] = now
-                    it[sortIndex] = sortRank
-                    it[hasYarn] = src.hasYarn
-                    it[hasMojmap] = src.hasMojmap
-                    it[hasIntermediary] = src.hasIntermediaryNames
-                    it[variantOf] = variantBase
-                    it[classCount] = classes
-                    it[methodCount] = methods
-                    it[fieldCount] = fields
+                    describe(it)
                 }.value
             }
 
@@ -429,6 +440,7 @@ class IngestPipeline(private val config: AppConfig) {
                 this[ClassTable.yarnName] = cls.yarnName
                 this[ClassTable.mojmapName] = cls.mojmapName
                 this[ClassTable.presence] = cls.presence
+                this[ClassTable.access] = cls.access
                 val nameForPath = cls.yarnName ?: cls.mojmapName ?: cls.intermediaryName
                 this[ClassTable.packagePath] = Names.packagePath(nameForPath)
                 this[ClassTable.simpleName] = Names.simpleName(nameForPath)
@@ -460,6 +472,8 @@ class IngestPipeline(private val config: AppConfig) {
                         this[MethodTable.yarnName] = m.yarnName
                         this[MethodTable.mojmapName] = m.mojmapName
                         this[MethodTable.simpleName] = m.yarnName ?: m.mojmapName ?: m.intermediaryName
+                        this[MethodTable.access] = m.access
+                        this[MethodTable.overrides] = m.overrides.takeIf { it }
                     }.map { it[MethodTable.id].value }
                     insertMemberFtsBatch(search, versionRowId, cls, cls.methods, methodIds, "method")
                 }
@@ -475,6 +489,7 @@ class IngestPipeline(private val config: AppConfig) {
                         this[FieldTable.yarnName] = f.yarnName
                         this[FieldTable.mojmapName] = f.mojmapName
                         this[FieldTable.simpleName] = f.yarnName ?: f.mojmapName ?: f.intermediaryName
+                        this[FieldTable.access] = f.access
                     }.map { it[FieldTable.id].value }
                     insertMemberFtsBatch(search, versionRowId, cls, cls.fields, fieldIds, "field")
                 }
@@ -484,8 +499,14 @@ class IngestPipeline(private val config: AppConfig) {
             insertClassFtsBatch(search, versionRowId, unified, classIds)
         }
 
+        search.commit()
+
         // Source files outside the heavy mapping transaction
-        indexSourceFiles(version)
+        if (indexSourceFiles(version, sources)) {
+            transaction {
+                VersionTable.update({ VersionTable.versionId eq version }) { it[inputs] = inputFiles.joinToString("\n") }
+            }
+        }
         log.info("Done indexing {}", version)
     }
 
@@ -505,7 +526,11 @@ class IngestPipeline(private val config: AppConfig) {
         )
     }
 
-    /** Method and field rows differ only in [elementType], so one insert serves both. */
+    /**
+     * Method and field rows differ only in [elementType], so one insert serves both. An override is
+     * not listed under its intermediary name, because a search for `method_5773` asks for the
+     * declaration and not for the hundreds of classes that override it.
+     */
     private fun insertMemberFtsBatch(
         search: java.sql.Connection,
         versionRowId: Int,
@@ -518,13 +543,19 @@ class IngestPipeline(private val config: AppConfig) {
         SearchIndex.Names(
             yarn = if (m.yarnName != null && cls.yarnName != null) "${cls.yarnName}#${m.yarnName}" else m.yarnName,
             mojmap = if (m.mojmapName != null && cls.mojmapName != null) "${cls.mojmapName}#${m.mojmapName}" else m.mojmapName,
-            intermediary = if (m.intermediaryName != null && cls.intermediaryName != null) "${cls.intermediaryName}#${m.intermediaryName}" else m.intermediaryName,
+            intermediary = when {
+                m.overrides -> null
+                m.intermediaryName != null && cls.intermediaryName != null -> "${cls.intermediaryName}#${m.intermediaryName}"
+                else -> m.intermediaryName
+            },
             obf = m.obfName,
             simple = m.yarnName ?: m.mojmapName ?: m.intermediaryName,
         )
     }
 
-    private fun indexSourceFiles(versionId: String) {
+    /** Returns false when a scan failed, so that the next run reads the version again. */
+    private fun indexSourceFiles(versionId: String, sources: java.sql.Connection): Boolean {
+        var complete = true
         val sourcePairs = listOf(
             "yarn" to config.sources.yarnRepo,
             "mojmap" to config.sources.mojmapRepo,
@@ -536,7 +567,9 @@ class IngestPipeline(private val config: AppConfig) {
                 val sourceJar = store.decompiledJar(versionId, mappingType)
                 if (sourceJar != null) SourceScanner.scanJar(sourceJar) else scanner.scan(versionId)
             } catch (e: Exception) {
-                log.warn("Source scan failed for {} at {}: {}", mappingType, root, e.message); continue
+                log.warn("Source scan failed for {} at {}: {}", mappingType, root, e.message)
+                complete = false
+                continue
             }
             if (files.isEmpty()) continue
             transaction {
@@ -556,8 +589,10 @@ class IngestPipeline(private val config: AppConfig) {
                     }
                 }
             }
+            SourceSearchStore.add(sources, mappingType, files)
             log.info("Indexed {} source files ({}) for {}", files.size, mappingType, versionId)
         }
+        return complete
     }
 
     private fun classifyReleaseType(versionId: String): String {

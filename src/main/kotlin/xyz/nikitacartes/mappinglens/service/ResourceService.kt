@@ -139,10 +139,11 @@ class ResourceService(private val appConfig: AppConfig) {
      *
      * A content hit names the blob that matched, so one row is reported for each path and version
      * range that held it. A translation hit names the key, the language file and the range.
+     * Returns null for a [version] without resource data.
      */
     fun search(query: String, type: String, version: String?, limit: Int): ResourceSearchResponse? = read { conn ->
         val names = conn.versionNames()
-        val ord = version?.let { conn.ordOf(it) }
+        val ord = version?.let { conn.ordOf(it) ?: return@read null }
         val match = ftsQuery(query)
         val results = if (type == "translation") {
             searchTranslations(conn, match, ord, limit, names)

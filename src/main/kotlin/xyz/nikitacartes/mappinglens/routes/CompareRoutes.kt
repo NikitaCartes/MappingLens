@@ -13,7 +13,7 @@ fun Route.compareRoutes(compareService: CompareService) {
         if (version.isNullOrBlank()) {
             call.respond(HttpStatusCode.BadRequest, ApiError("invalid_query", "version is required", 400)); return@get
         }
-        val className = (call.parameters.getAll("className") ?: emptyList()).joinToString("/")
+        val className = (call.parameters.getAll("className") ?: emptyList()).joinToString("/").let(::normalizeClassName)
         if (className.isBlank()) {
             call.respond(HttpStatusCode.BadRequest, ApiError("invalid_query", "class name is required", 400)); return@get
         }

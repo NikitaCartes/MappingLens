@@ -61,7 +61,8 @@ anchors and `fabric.mod.json` constraints are out of scope.
    `/api/v1/references/{old}?q={key}&to={new}&releasesOnly=true` to see which sites the call left and
    which it arrived at.
 3. For a class that changed a lot, `GET /api/v1/diff?from={old}&to={new}&class={internalName}` lists
-   its added, removed and renamed members by name.
+   its added, removed and renamed members by name, and the members whose modifiers changed. A member
+   that became `private` or `final` breaks an access widener or an override.
 
 Three traps, all detailed in `reference/endpoints.md`:
 
@@ -76,7 +77,7 @@ Three traps, all detailed in `reference/endpoints.md`:
 
 All paths take the `/api/v1` prefix unless noted.
 
-- **Names**: `/search`, `/translate`, `POST /translate/{version}` (up to 2000 keys),
+- **Names**: `/search`, `/search/source` (text in the decompiled sources), `/translate`, `POST /translate/{version}` (up to 2000 keys),
   `/classes/{version}`.
 - **Across versions**: `/history` (one key, every version, as spans), `/diff` (mapping elements),
   `/diff/files`, `/diff/patch` (real source patch), `/diff/references` (call sites), `/bodyhash`
@@ -87,7 +88,7 @@ All paths take the `/api/v1` prefix unless noted.
   and `/diff/references` for the `@At(target = ...)` half.
 - **Resources**: `/resources/versions`, `/tree`, `/file`, `/diff`, `/history`, `/search`.
 - **Meta**: `/versions`, `/versions/{version}` (single-version counts for a deployment probe), and
-  `GET /health` (indexed versions, latest release, last index run; not rate-limited), `/openapi.yaml`,
+  `GET /health` (program version, indexed versions, latest release, last index run; not rate-limited), `/openapi.yaml`,
   `/openapi.json`, `/docs`. Probe features via `/resources/versions`
   (`404 resources_disabled` when disabled).
 
@@ -109,7 +110,7 @@ version whose yarn build is new. `/resources/file` is the exception at a month.
 - `400`: check parameter names, enum values and URL encoding.
 - `404`: the version, class, mapping entry, source or bytecode may not be indexed. Try search first,
   or report that there is no indexed match.
-- `422` (`/compare`, `/diff/files`, `/diff/patch`): the requested namespace is unavailable for one of
+- `422` (`/compare`, `/diff/files`, `/diff/patch`, `/search/source`): the requested namespace is unavailable for one of
   the versions. Check `GET /api/v1/versions`.
 - Empty results: an empty array can mean the query was not resolvable rather than that the answer is
   empty. `/references` marks that with `resolved: false` and `/exists` with `candidates[]`. Check
@@ -126,7 +127,7 @@ version whose yarn build is new. `/resources/file` is the exception at a month.
 - If several candidates match, show the top few and say why the chosen one is likely correct.
 - For translations, also report the intermediary and obfuscated names when present. They are stable
   anchors.
-- For diffs, separate `added`, `removed` and `renamed`, and check the `truncated` flag: `limit`
-  cuts each bucket while `summary` counts the whole diff.
+- For diffs, separate `added`, `removed`, `renamed` and `accessChanged`, and check the `truncated`
+  flag: `limit` cuts each bucket while `summary` counts the whole diff.
 - Do not fabricate mappings when MappingLens returns no result. Say that no indexed result was found
   and suggest a broader query.

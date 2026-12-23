@@ -6,6 +6,7 @@ import xyz.nikitacartes.mappinglens.db.ClassDecl
 import xyz.nikitacartes.mappinglens.db.DeclarationLookup
 import xyz.nikitacartes.mappinglens.model.ExistsResponse
 import xyz.nikitacartes.mappinglens.model.ExistsResult
+import xyz.nikitacartes.mappinglens.routes.normalizeKey
 
 /**
  * "Does this member still exist?" — batch existence check for class/member keys against a version's
@@ -33,17 +34,19 @@ class ExistsService(private val config: AppConfig) {
         }
     }
 
-    private fun resultFor(key: String, decls: DeclarationLookup): ExistsResult {
+    /** The answer for [query], which can name its owner with dots. The answer repeats it as written. */
+    private fun resultFor(query: String, decls: DeclarationLookup): ExistsResult {
+        val key = normalizeKey(query)
         val owner = key.substringBefore(':')
         val decl = decls[owner]
         val exists = if (key.contains(':')) decl != null && key.substringAfter(':') in decl.members else decl != null
-        if (exists) return ExistsResult(key = key, exists = true)
+        if (exists) return ExistsResult(key = query, exists = true)
         // A key without a descriptor cannot match `owner:name:descriptor` however real the member
         // is, so it is answered with the declarations it names rather than with a bare `false`.
         val candidates = descriptorsUnder(decl, key).sorted().map { "$key:$it" }
-        if (candidates.isNotEmpty()) return ExistsResult(key = key, exists = false, candidates = candidates)
+        if (candidates.isNotEmpty()) return ExistsResult(key = query, exists = false, candidates = candidates)
         val (closest, reason) = nearest(key, decls) ?: (null to null)
-        return ExistsResult(key = key, exists = false, closest = closest, reason = reason)
+        return ExistsResult(key = query, exists = false, closest = closest, reason = reason)
     }
 
     /**

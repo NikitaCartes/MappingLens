@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "xyz.nikitacartes.mappinglens"
-version = "0.1.0"
+version = "13.8"
 
 application {
     mainClass.set("xyz.nikitacartes.mappinglens.ApplicationKt")
@@ -75,6 +75,13 @@ java {
     toolchain {
         languageVersion.set(JavaLanguageVersion.of(21))
     }
+}
+
+// The spec carries the version of the program, and /health reads the version from the spec.
+tasks.processResources {
+    val version = project.version.toString()
+    inputs.property("version", version)
+    filesMatching("openapi/*.yaml") { filter { it.replace("@version@", version) } }
 }
 
 tasks.test {

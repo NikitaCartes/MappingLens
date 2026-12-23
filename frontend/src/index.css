@@ -455,7 +455,7 @@ b.renamed {
 .compare-symbols {
   display: flex;
   gap: 1rem;
-  height: 100%;
+  height: calc(100% - 32px); /* below the switch of the symbol types */
   overflow: auto;
   padding: 0.5rem;
 }
@@ -484,6 +484,10 @@ b.renamed {
   text-overflow: ellipsis;
 }
 
+.sym div {
+  white-space: normal;
+}
+
 .searchbar {
   display: flex;
   align-items: center;
@@ -509,6 +513,9 @@ b.renamed {
   white-space: nowrap;
 }
 
+.dim {
+  color: var(--text-dim);
+}
 .hint {
   color: var(--text-dim);
   padding: 1rem 0;
@@ -540,6 +547,25 @@ b.renamed {
 .result-desc {
   color: var(--text-dim);
   font-size: 0.82rem;
+}
+
+.source-line {
+  display: block;
+  width: 100%;
+  padding: 0.15rem 0;
+  background: none;
+  border: none;
+  color: var(--text);
+  font-family: ui-monospace, monospace;
+  font-size: 0.74rem;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.source-line:hover {
+  color: var(--accent);
 }
 
 .badge {

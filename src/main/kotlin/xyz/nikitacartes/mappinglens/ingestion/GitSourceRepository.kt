@@ -1,7 +1,6 @@
 package xyz.nikitacartes.mappinglens.ingestion
 
 import org.slf4j.LoggerFactory
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.charset.StandardCharsets
@@ -67,14 +66,9 @@ class GitSourceRepository(private val repoRoot: Path) {
         val javaEntries = entries.filter { it.relativePath.endsWith(".java") }
         if (javaEntries.isEmpty()) return emptyList()
 
-        val hashesByObject = sha256Objects(javaEntries.map { it.objectId }.distinct())
+        val contentByObject = readObjects(javaEntries.map { it.objectId }.distinct())
         return javaEntries.mapNotNull { entry ->
-            val hash = hashesByObject[entry.objectId] ?: return@mapNotNull null
-            SourceFileInfo(
-                relativePath = entry.relativePath,
-                contentHash = hash,
-                classFqn = entry.relativePath.removeSuffix(".java"),
-            )
+            contentByObject[entry.objectId]?.let { SourceScanner.sourceFile(entry.relativePath, it) }
         }
     }
 
@@ -142,7 +136,7 @@ class GitSourceRepository(private val repoRoot: Path) {
         return GitTreeEntry(objectId, path)
     }
 
-    private fun sha256Objects(objectIds: List<String>): Map<String, String> {
+    private fun readObjects(objectIds: List<String>): Map<String, ByteArray> {
         if (objectIds.isEmpty()) return emptyMap()
         return try {
             val process = ProcessBuilder("git", "-C", repoRoot.toString(), "cat-file", "--batch")
@@ -151,7 +145,7 @@ class GitSourceRepository(private val repoRoot: Path) {
 
             val input = process.inputStream.buffered()
             val writer = process.outputStream.bufferedWriter(StandardCharsets.UTF_8)
-            val hashes = linkedMapOf<String, String>()
+            val contents = linkedMapOf<String, ByteArray>()
             for (expectedObjectId in objectIds) {
                 writer.write(expectedObjectId)
                 writer.newLine()
@@ -163,14 +157,14 @@ class GitSourceRepository(private val repoRoot: Path) {
                 val size = parts[2].toIntOrNull() ?: break
                 val content = input.readNBytes(size)
                 input.read() // trailing LF emitted by cat-file --batch after each object body
-                hashes[objectId] = Hashing.sha256(ByteArrayInputStream(content))
+                contents[objectId] = content
                 if (objectId != expectedObjectId) {
                     log.debug("git cat-file returned {} while {} was requested", objectId, expectedObjectId)
                 }
             }
             writer.close()
             process.waitFor()
-            hashes
+            contents
         } catch (e: Exception) {
             log.debug("git cat-file failed for {}: {}", repoRoot, e.message)
             emptyMap()

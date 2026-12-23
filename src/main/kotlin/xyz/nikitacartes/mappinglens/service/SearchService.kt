@@ -10,6 +10,7 @@ import xyz.nikitacartes.mappinglens.ingestion.Names
 import xyz.nikitacartes.mappinglens.model.ClassRef
 import xyz.nikitacartes.mappinglens.model.SearchResponse
 import xyz.nikitacartes.mappinglens.model.SearchResultEntry
+import xyz.nikitacartes.mappinglens.routes.normalizeClassName
 import org.jetbrains.exposed.dao.id.IntIdTable
 import org.jetbrains.exposed.sql.Column
 import org.jetbrains.exposed.sql.Database
@@ -60,19 +61,32 @@ class SearchService(
 
         // The names are indexed with slashes, and a name copied out of Java source carries dots.
         val name = query.trim().replace('.', '/')
-        // Owner#member, owner.member or short owner/member splitting.
-        val ownerMember = splitOwnerMemberQuery(name)
+        // Owner#member, owner.member or short owner/member splitting. A class is no member, so a
+        // search for classes reads `Outer.Inner` as one name.
+        val ownerMember = if (type == "class" && '#' !in name) null else splitOwnerMemberQuery(name)
 
         val versionRowId = versionRow[VersionTable.id].value
         val results = SearchIndex.openReadOnly(databasePath).use { search ->
+            val nested = if (type != "all" || ownerMember == null) emptyList()
+            else nestedClasses(versionRowId, normalizeClassName(query.trim()), namespace)
             val members = ownerMember?.let { (ownerPart, memberPart) ->
-                searchOwnerMember(search, table, versionRowId, effectiveVersion, ownerPart, memberPart, type, namespace, limit, offset, exact, includeSynthetic)
-            }
+                searchOwnerMember(
+                    search, table, versionRowId, effectiveVersion, ownerPart, memberPart, type, namespace,
+                    limit, (offset - nested.size).coerceAtLeast(0), exact, includeSynthetic,
+                )
+            }?.let { (nested.drop(offset) + it).take(limit) }
             // `Outer.Inner` reads as an owner and a member until no class has such a member.
             members ?: if (ownerMember != null && '#' in name) emptyList()
             else searchSingle(search, table, versionRowId, name, type, namespace, limit, offset, exact, includeSynthetic)
         }
         SearchResponse(query, effectiveVersion, results.size, results)
+    }
+
+    /** The classes that `Outer.Inner` names, which come before the members of `Outer` like `Inner`. */
+    private fun nestedClasses(versionRowId: Int, name: String, namespace: String): List<SearchResultEntry> {
+        if ('$' !in name) return emptyList()
+        val ids = classIdsLike(versionRowId, namespace, MAX_OWNERS, name, "%/$name")
+        return resolve(versionRowId, ids.map { Hit(SearchIndex.rowid("class", it), NESTED_CLASS_SCORE) })
     }
 
     private fun splitOwnerMemberQuery(query: String): Pair<String, String>? {
@@ -478,6 +492,9 @@ class SearchService(
     private companion object {
         /** Classes an `owner#member` query looks into beyond the ones that carry the owner's name. */
         const val MAX_OWNERS = 500
+
+        /** Above every score that [memberScore] gives. */
+        const val NESTED_CLASS_SCORE = 0.99
 
         /** What the FTS5 tokenizer separates terms on, except `_`, which it splits a quoted term on by itself. */
         val NOT_A_TERM = Regex("[^\\p{L}\\p{N}_]+")

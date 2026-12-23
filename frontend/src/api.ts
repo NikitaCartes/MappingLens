@@ -25,6 +25,7 @@ import type {
   SearchType,
   SourceNamespace,
   SourceResponse,
+  SourceSearchResponse,
   VersionInfo,
   VersionListResponse,
 } from "./types";
@@ -83,6 +84,18 @@ export function search(args: SearchArgs, signal?: AbortSignal): Promise<SearchRe
   params.set("limit", String(args.limit ?? 50));
   if (args.exact) params.set("exact", "true");
   return getJson<SearchResponse>(`${BASE}/search?${params.toString()}`, signal);
+}
+
+/** Files that hold the phrase, in one version or in all of them. */
+export function searchSource(
+  q: string,
+  namespace: SourceNamespace,
+  version: string | undefined,
+  signal?: AbortSignal,
+): Promise<SourceSearchResponse> {
+  const params = new URLSearchParams({ q, namespace, limit: "50" });
+  if (version) params.set("version", version);
+  return getJson<SourceSearchResponse>(`${BASE}/search/source?${params.toString()}`, signal);
 }
 
 async function getText(url: string, signal?: AbortSignal): Promise<string> {
@@ -196,10 +209,11 @@ export function fetchDiff(
   from: string,
   to: string,
   namespace: SourceNamespace,
+  type: string,
   signal?: AbortSignal,
 ): Promise<DiffResponse> {
   return getJson<DiffResponse>(
-    `${BASE}/diff?from=${v(from)}&to=${v(to)}&namespace=${namespace}&limit=5000`,
+    `${BASE}/diff?from=${v(from)}&to=${v(to)}&namespace=${namespace}&type=${type}&limit=5000`,
     signal,
   );
 }

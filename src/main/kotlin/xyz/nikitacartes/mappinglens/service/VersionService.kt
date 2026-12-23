@@ -103,6 +103,10 @@ class VersionService(private val db: Database) {
         releaseType = row[VersionTable.releaseType],
         releaseTime = row[VersionTable.releaseTime],
         protocolVersion = row[VersionTable.protocolVersion],
+        dataVersion = row[VersionTable.dataVersion],
+        resourcePackVersion = row[VersionTable.resourcePackVersion],
+        dataPackVersion = row[VersionTable.dataPackVersion],
+        javaVersion = row[VersionTable.javaVersion],
         hasYarn = row[VersionTable.hasYarn],
         hasMojmap = row[VersionTable.hasMojmap],
         hasIntermediary = row[VersionTable.hasIntermediary],
@@ -189,11 +193,11 @@ class VersionService(private val db: Database) {
     }
 
     /** Reads the index, so an answer means that the server can serve and not only that it runs. */
-    fun health(): HealthResponse = transaction(db) {
+    fun health(programVersion: String): HealthResponse = transaction(db) {
         val newest = VersionTable.indexedAt.max()
         val count = VersionTable.id.count()
         val row = VersionTable.select(newest, count).single()
-        HealthResponse(status = "ok", versions = row[count], latestRelease = latestRelease(), indexedAt = row[newest])
+        HealthResponse("ok", programVersion, versions = row[count], latestRelease = latestRelease(), indexedAt = row[newest])
     }
 
     private fun countsFor(versionRowId: Int): Triple<Long, Long, Long> {

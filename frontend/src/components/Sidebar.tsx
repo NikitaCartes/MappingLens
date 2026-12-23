@@ -2,12 +2,13 @@ import { Segmented, Select } from "antd";
 import type {
   SearchNamespace,
   SearchResultEntry,
-  SearchType,
+  SearchTarget,
   SourceNamespace,
   VersionInfo,
 } from "../types";
 import { SearchBar } from "./SearchBar";
 import { Results } from "./Results";
+import { SourceResults } from "./SourceResults";
 import { ClassTree } from "./ClassTree";
 
 export type Mode = "search" | "browse" | "compare";
@@ -25,10 +26,11 @@ interface Props {
   // search
   query: string;
   onQuery: (q: string) => void;
+  settledQuery: string; // `query` once the typing stops
   searchNamespace: SearchNamespace;
   onSearchNamespace: (n: SearchNamespace) => void;
-  type: SearchType;
-  onType: (t: SearchType) => void;
+  type: SearchTarget;
+  onType: (t: SearchTarget) => void;
   searchLoading: boolean;
   searchError?: string;
   results?: SearchResultEntry[];
@@ -41,11 +43,21 @@ const SEARCH_NAMESPACES: { id: SearchNamespace; label: string }[] = [
   { id: "intermediary", label: "Intermediary" },
 ];
 
-const TYPES: { id: SearchType; label: string }[] = [
+const TYPES: { id: SearchTarget; label: string }[] = [
   { id: "all", label: "All" },
   { id: "class", label: "Classes" },
   { id: "method", label: "Methods" },
   { id: "field", label: "Fields" },
+  { id: "source", label: "Source text" },
+];
+
+/** The numbers of the game build that mods and packs are written against. */
+const GAME_NUMBERS: [string, keyof VersionInfo][] = [
+  ["Data version", "dataVersion"],
+  ["Protocol", "protocolVersion"],
+  ["Resource pack", "resourcePackVersion"],
+  ["Data pack", "dataPackVersion"],
+  ["Java", "javaVersion"],
 ];
 
 export function Sidebar(props: Props) {
@@ -93,6 +105,11 @@ export function Sidebar(props: Props) {
               {selected.classCount.toLocaleString()} classes · {selected.methodCount.toLocaleString()} methods ·{" "}
               {selected.fieldCount.toLocaleString()} fields
             </p>
+            <p className="counts">
+              {GAME_NUMBERS.filter(([, key]) => selected[key] != null)
+                .map(([label, key]) => `${label} ${selected[key]}`)
+                .join(" · ")}
+            </p>
           </>
         )}
         <div className="source-ns">
@@ -102,8 +119,8 @@ export function Sidebar(props: Props) {
             value={sourceNamespace}
             onChange={(val) => props.onSourceNamespace(val as SourceNamespace)}
             options={[
-              { label: "Yarn", value: "yarn" },
-              { label: "Mojmap", value: "mojmap" },
+              { label: "Yarn", value: "yarn", disabled: selected && !selected.hasYarn },
+              { label: "Mojmap", value: "mojmap", disabled: selected && !selected.hasMojmap },
             ]}
           />
         </div>
@@ -127,21 +144,23 @@ export function Sidebar(props: Props) {
           <section>
             <SearchBar value={props.query} onChange={props.onQuery} count={props.results?.length} />
           </section>
-          <section>
-            <h2>Search in</h2>
-            <div className="pill-group">
-              {SEARCH_NAMESPACES.map((n) => (
-                <button
-                  key={n.id}
-                  type="button"
-                  className={`pill${props.searchNamespace === n.id ? " active" : ""}`}
-                  onClick={() => props.onSearchNamespace(n.id)}
-                >
-                  {n.label}
-                </button>
-              ))}
-            </div>
-          </section>
+          {props.type !== "source" && (
+            <section>
+              <h2>Search in</h2>
+              <div className="pill-group">
+                {SEARCH_NAMESPACES.map((n) => (
+                  <button
+                    key={n.id}
+                    type="button"
+                    className={`pill${props.searchNamespace === n.id ? " active" : ""}`}
+                    onClick={() => props.onSearchNamespace(n.id)}
+                  >
+                    {n.label}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
           <section>
             <h2>Type</h2>
             <div className="pill-group">
@@ -158,13 +177,17 @@ export function Sidebar(props: Props) {
             </div>
           </section>
           <section className="sidebar-results">
-            <Results
-              loading={props.searchLoading}
-              error={props.searchError}
-              results={props.results}
-              query={props.query}
-              hasVersion={!!selectedVersion}
-            />
+            {props.type === "source" ? (
+              <SourceResults query={props.settledQuery} version={selectedVersion} namespace={sourceNamespace} />
+            ) : (
+              <Results
+                loading={props.searchLoading}
+                error={props.searchError}
+                results={props.results}
+                query={props.query}
+                hasVersion={!!selectedVersion}
+              />
+            )}
           </section>
         </>
       )}

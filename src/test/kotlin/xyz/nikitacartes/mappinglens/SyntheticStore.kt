@@ -4,9 +4,15 @@ import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.ResourcesConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.Opcodes
+import org.objectweb.asm.commons.ClassRemapper
+import org.objectweb.asm.commons.SimpleRemapper
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import javax.tools.ToolProvider
 import kotlin.io.path.createDirectories
@@ -21,7 +27,8 @@ import kotlin.io.path.writeText
  * The real store takes gigabytes and holds the code of Mojang, so the tests that read it are skipped
  * on every machine without one. This store lets the indexer and the server run end to end anywhere.
  *
- * - [OLD] and [NEW] are releases in both namespaces.
+ * - [OLD] and [NEW] are releases in both namespaces. `Entity.hurt` becomes final in [NEW].
+ * - [PLAIN] is the build of [NEW] without obfuscation. It has a jar and no mapping file.
  * - [SNAPSHOT] is newer, has mojmap alone, and holds enough `tick` methods to overflow a page.
  */
 class SyntheticStore(private val root: Path) {
@@ -47,6 +54,7 @@ class SyntheticStore(private val root: Path) {
         listOf(yarnRepo, mojmapRepo).forEach { git(it.createDirectories(), "init", "-q") }
         release(OLD, "2023-06-07T00:00:00+00:00", sources(tickStep = 1, withMob = false))
         release(NEW, "2023-06-12T00:00:00+00:00", sources(tickStep = 2, withMob = true))
+        plain()
         snapshot()
         resources()
         return this
@@ -82,6 +90,46 @@ class SyntheticStore(private val root: Path) {
             compile(files, store.resolve("remapped-mc/$version/merged-remapped-map_$namespace-build1.jar"))
             files.forEach { (path, text) -> write(repo.resolve("minecraft/src/$path"), text) }
             commit(repo, version)
+        }
+        obfuscate(
+            store.resolve("remapped-mc/$version/merged-remapped-map_mojmap-build1.jar"),
+            store.resolve("mc-versions/$version/merged-$version.jar"),
+            withMob,
+        )
+    }
+
+    private fun plain() {
+        meta(PLAIN, "snapshot", "2023-06-12T00:00:00+00:00")
+        // The obfuscation makes this method public, so the two jars of one build differ in it.
+        val sources = sources(tickStep = 2, withMob = true)
+            .mapValues { (_, text) -> text.replace("public void wander", "protected void wander") }
+        compile(sources, store.resolve("remapped-mc/$PLAIN/merged-remapped-map_mojmap-build1.jar"))
+    }
+
+    /** Writes [named] in the official names, with the `version.json` that the game carries. */
+    private fun obfuscate(named: Path, jar: Path, withMob: Boolean) {
+        val official = HashMap<String, String>()
+        for (c in classes(withMob)) {
+            official[c.mojmap] = c.obf
+            c.members.map { it.split(' ') }.forEach { (kind, desc, obf, _, name) ->
+                official["${c.mojmap}.$name${if (kind == "m") desc else ""}"] = obf
+            }
+        }
+        val remapper = SimpleRemapper(Opcodes.ASM9, official)
+        jar.parent.createDirectories()
+        ZipOutputStream(Files.newOutputStream(jar)).use { out ->
+            ZipFile(named.toFile()).use { zip ->
+                for (entry in zip.entries()) {
+                    val writer = ClassWriter(0)
+                    ClassReader(zip.getInputStream(entry).readBytes()).accept(ClassRemapper(writer, remapper), 0)
+                    out.putNextEntry(ZipEntry("${remapper.map(entry.name.removeSuffix(".class")) ?: entry.name}.class"))
+                    out.write(writer.toByteArray())
+                }
+            }
+            out.putNextEntry(ZipEntry("version.json"))
+            out.write(
+                """{"protocol_version":763,"world_version":3465,"java_version":17,"pack_version":{"resource":15,"data":15}}""".toByteArray(),
+            )
         }
     }
 
@@ -153,6 +201,7 @@ class SyntheticStore(private val root: Path) {
     companion object {
         const val OLD = "1.20"
         const val NEW = "1.20.1"
+        const val PLAIN = "1.20.1_unobfuscated"
         const val SNAPSHOT = "1.20.2-pre1"
         const val TICKING_BLOCKS = 400
         const val SPINS = 12
@@ -217,7 +266,7 @@ class SyntheticStore(private val root: Path) {
                         this.tickCount += $tickStep;
                     }
 
-                    public boolean hurt(int amount) {
+                    public${if (withMob) " final" else ""} boolean hurt(int amount) {
                         return amount > 0;
                     }
 

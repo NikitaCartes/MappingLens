@@ -3,12 +3,18 @@
 export type Namespace = "yarn" | "mojmap" | "intermediary" | "obfuscated";
 export type SearchNamespace = "all" | "yarn" | "mojmap" | "intermediary";
 export type SearchType = "all" | "class" | "method" | "field";
+/** What the search box looks for: names of these types, or text in the decompiled sources. */
+export type SearchTarget = SearchType | "source";
 
 export interface VersionInfo {
   id: string;
   releaseType: string;
   releaseTime?: string | null;
   protocolVersion?: number | null;
+  dataVersion?: number | null;
+  resourcePackVersion?: string | null;
+  dataPackVersion?: string | null;
+  javaVersion?: number | null;
   hasYarn: boolean;
   hasMojmap: boolean;
   hasIntermediary: boolean;
@@ -48,6 +54,21 @@ export interface SearchResponse {
   version: string;
   totalResults: number;
   results: SearchResultEntry[];
+}
+
+export interface SourceSearchHit {
+  path: string;
+  class: string;
+  firstVersion: string;
+  lastVersion: string;
+  versions: number;
+  matches: number;
+  lines: { line: number; text: string }[];
+}
+
+export interface SourceSearchResponse {
+  totalFiles: number;
+  results: SourceSearchHit[];
 }
 
 // --- Code / structure / compare ---
@@ -107,24 +128,30 @@ export interface DiffEntryItem {
   owner?: string | null;
   oldName?: string | null;
   newName?: string | null;
+  oldAccess?: string | null;
+  newAccess?: string | null;
 }
 
 export interface DiffChanges {
   added: DiffEntryItem[];
   removed: DiffEntryItem[];
   renamed: DiffEntryItem[];
+  accessChanged: DiffEntryItem[];
 }
 
 export interface DiffSummary {
   classesAdded: number;
   classesRemoved: number;
   classesRenamed: number;
+  classesAccessChanged: number;
   methodsAdded: number;
   methodsRemoved: number;
   methodsRenamed: number;
+  methodsAccessChanged: number;
   fieldsAdded: number;
   fieldsRemoved: number;
   fieldsRenamed: number;
+  fieldsAccessChanged: number;
 }
 
 export interface DiffResponse {

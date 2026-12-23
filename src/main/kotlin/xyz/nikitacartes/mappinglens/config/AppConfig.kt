@@ -10,7 +10,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.util.Optional
 import kotlin.io.path.exists
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.isDirectory
@@ -35,8 +34,8 @@ data class SourcesConfig(
 ) {
     // Resolving the decompiled / remapped jar requires a Files.list on every call.
     // Diff/source endpoints invoke it per file; cache the result per (version, key).
-    private val decompiledJarCache = lruCache<Pair<String, String>, Optional<Path>>(pathCacheSize)
-    private val remappedJarCache = lruCache<Pair<String, String>, Optional<Path>>(pathCacheSize)
+    private val decompiledJarCache = lruCache<Pair<String, String>, Path>(pathCacheSize)
+    private val remappedJarCache = lruCache<Pair<String, String>, Path>(pathCacheSize)
     private val libraryJarsCache = lruCache<String, List<Path>>(pathCacheSize)
 
     fun artifactStorePath(): Path = Paths.get(artifactStore)
@@ -59,13 +58,12 @@ data class SourcesConfig(
         }
     }
 
-    /** [resolve] on a miss, remembered either way. Optional, because the cache cannot hold a null. */
-    private fun <K> cachedJar(cache: MutableMap<K, Optional<Path>>, key: K, resolve: () -> Path?): Path? {
-        cache[key]?.let { return it.orElse(null) }
-        val found = Optional.ofNullable(resolve())
-        cache[key] = found
-        return found.orElse(null)
-    }
+    /**
+     * [resolve] on a miss. GitCraft adds and replaces jars while the server runs, so a jar that is
+     * not there yet is not remembered, and a remembered one is used only while the file exists.
+     */
+    private fun <K> cachedJar(cache: MutableMap<K, Path>, key: K, resolve: () -> Path?): Path? =
+        cache[key]?.takeIf { it.exists() } ?: resolve()?.also { cache[key] = it }
 
     /**
      * The jar files of [versionId]'s declared libraries, read from its Mojang mc-meta manifest and

@@ -16,6 +16,8 @@ data class UnifiedClassEntry(
     val methods: List<UnifiedMemberEntry>,
     val fields: List<UnifiedMemberEntry>,
     val presence: String,
+    /** The access flags in the class file, or null when the store holds no jar. See [JarDeclarations]. */
+    val access: Int? = null,
 )
 
 data class UnifiedMemberEntry(
@@ -25,6 +27,9 @@ data class UnifiedMemberEntry(
     val intermediaryDesc: String?,
     val yarnName: String?,
     val mojmapName: String?,
+    val access: Int? = null,
+    /** True when the mappings name this method only in a supertype. See [JarDeclarations]. */
+    val overrides: Boolean = false,
 )
 
 /** (official name, official descriptor) — the member join key. */

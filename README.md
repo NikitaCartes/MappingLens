@@ -1,8 +1,8 @@
 # MappingLens
 
 MappingLens indexes Minecraft's Yarn, Mojmap, Intermediary, and Obfuscated mappings, then
-serves them over a read-only REST API: search, name translation, cross-version diffs, source
-and bytecode lookup, inheritance hierarchies, references, and a browser explorer. It also
+serves them over a read-only REST API: search over names and source text, name translation,
+cross-version diffs, source and bytecode lookup, inheritance hierarchies, references, and a browser explorer. It also
 serves the game's resources — assets, the integrated datapack, registries and translations —
 and how each of them changed between versions.
 

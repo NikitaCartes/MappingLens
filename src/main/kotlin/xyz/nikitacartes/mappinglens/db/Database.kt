@@ -3,6 +3,7 @@ package xyz.nikitacartes.mappinglens.db
 import xyz.nikitacartes.mappinglens.db.tables.*
 import org.jetbrains.exposed.sql.Database
 import org.jetbrains.exposed.sql.SchemaUtils
+import org.jetbrains.exposed.sql.transactions.TransactionManager
 import org.jetbrains.exposed.sql.transactions.transaction
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
@@ -42,6 +43,24 @@ object DatabaseFactory {
         })
     }
 
+    /**
+     * Brings the columns of an index that an earlier release built up to date, because every query
+     * names every column. SQLite adds a column without reading a row, and null means "not recorded".
+     * The server calls this before it opens the index, so an updated server answers from the old rows
+     * until the `index` command has read the versions again. A missing index is left to [openReadOnly].
+     */
+    fun addMissingColumns(databasePath: String) {
+        val path = Paths.get(databasePath).toAbsolutePath()
+        if (!Files.exists(path)) return
+        val db = Database.connect("jdbc:sqlite:${path.toString().replace('\\', '/')}", driver = "org.sqlite.JDBC")
+        val statements = transaction(db) { missingColumns().onEach { exec(it) } }
+        TransactionManager.closeAndUnregister(db)
+        if (statements.isNotEmpty()) log.info("Added {} columns to the index of an earlier release", statements.size)
+    }
+
+    private fun missingColumns(): List<String> =
+        SchemaUtils.addMissingColumnsStatements(VersionTable, ClassTable, MethodTable, FieldTable)
+
     fun init(databasePath: String): Database {
         val path = Paths.get(databasePath).toAbsolutePath()
         path.parent?.let { Files.createDirectories(it) }
@@ -74,8 +93,7 @@ object DatabaseFactory {
             )
             // `create` leaves an existing table as it is, so an index built before a column existed
             // gets the column here. Every such column is nullable, and null reads as "not recorded".
-            SchemaUtils.addMissingColumnsStatements(VersionTable, ClassTable, MethodTable, FieldTable)
-                .forEach { exec(it) }
+            missingColumns().forEach { exec(it) }
 
             // Names used to be searched through one FTS5 table here, over every version at once.
             // They now live in a file of its own, one table for each version (see SearchIndex), so

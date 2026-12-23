@@ -1,9 +1,18 @@
 import { ApiRequestError } from "./api";
-import type { Namespace, SearchResultEntry } from "./types";
+import type { Namespace, SearchResultEntry, SourceNamespace, VersionInfo } from "./types";
 
 /** Readable text for anything a failed fetch throws. */
 export const messageOf = (err: unknown) =>
   err instanceof ApiRequestError || err instanceof Error ? err.message : String(err);
+
+/** `preferred`, or the other source namespace when `version` has names in that one alone. */
+export function availableNamespace(
+  version: Pick<VersionInfo, "hasYarn" | "hasMojmap"> | undefined,
+  preferred: SourceNamespace,
+): SourceNamespace {
+  if (!version || version.hasYarn === version.hasMojmap) return preferred;
+  return version.hasYarn ? "yarn" : "mojmap";
+}
 
 export interface NamespaceMeta {
   id: Namespace;

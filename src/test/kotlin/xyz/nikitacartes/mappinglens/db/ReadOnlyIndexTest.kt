@@ -87,6 +87,21 @@ class ReadOnlyIndexTest {
         }
     }
 
+    /** The container starts the new server over the index of the old release, and indexes after that. */
+    @Test
+    fun `an index of an earlier release is readable after its columns are added`(@TempDir tmp: Path) {
+        val dbPath = tmp.resolve("earlier.db").toString()
+        DatabaseFactory.init(dbPath)
+        DriverManager.getConnection("jdbc:sqlite:${dbPath.replace('\\', '/')}").use { conn ->
+            conn.createStatement().use { it.execute("ALTER TABLE versions DROP COLUMN inputs;") }
+        }
+        assertFails { transaction(DatabaseFactory.openReadOnly(dbPath)) { VersionTable.selectAll().toList() } }
+
+        DatabaseFactory.addMissingColumns(dbPath)
+
+        transaction(DatabaseFactory.openReadOnly(dbPath)) { assertEquals(0, VersionTable.selectAll().toList().size) }
+    }
+
     @Test
     fun `server connection reads but cannot mutate the index`(@TempDir tmp: Path) {
         val dbPath = tmp.resolve("ro.db").toString()

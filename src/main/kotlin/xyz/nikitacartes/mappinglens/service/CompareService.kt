@@ -56,6 +56,7 @@ class CompareService(private val db: Database, private val versionService: Versi
                     intermediary = row[MethodTable.intermediaryName],
                     yarn = row[MethodTable.yarnName],
                     mojmap = row[MethodTable.mojmapName],
+                    access = row[MethodTable.access],
                 )
             }
         val fields = FieldTable.selectAll()
@@ -68,6 +69,7 @@ class CompareService(private val db: Database, private val versionService: Versi
                     intermediary = row[FieldTable.intermediaryName],
                     yarn = row[FieldTable.yarnName],
                     mojmap = row[FieldTable.mojmapName],
+                    access = row[FieldTable.access],
                 )
             }
 
@@ -81,12 +83,13 @@ class CompareService(private val db: Database, private val versionService: Versi
                 yarnClass = classRow[ClassTable.yarnName],
                 mojmapClass = classRow[ClassTable.mojmapName],
                 presence = classRow[ClassTable.presence],
+                access = classRow[ClassTable.access]?.let(Access::text),
                 members = methods + fields,
             ),
         )
     }
 
-    private fun member(kind: String, obfName: String?, obfDesc: String?, intermediary: String?, yarn: String?, mojmap: String?) =
+    private fun member(kind: String, obfName: String?, obfDesc: String?, intermediary: String?, yarn: String?, mojmap: String?, access: Int?) =
         CompareMember(
             kind = kind,
             obfName = obfName,
@@ -95,6 +98,7 @@ class CompareService(private val db: Database, private val versionService: Versi
             yarn = yarn,
             mojmap = mojmap,
             status = status(yarn, mojmap),
+            access = access?.let(Access::text),
         )
 
     /** Derives the per-member correspondence status on the fly (not stored). */

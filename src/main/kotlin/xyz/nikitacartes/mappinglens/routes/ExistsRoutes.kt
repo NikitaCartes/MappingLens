@@ -2,6 +2,7 @@ package xyz.nikitacartes.mappinglens.routes
 
 import xyz.nikitacartes.mappinglens.model.ApiError
 import xyz.nikitacartes.mappinglens.model.ExistsRequest
+import xyz.nikitacartes.mappinglens.model.ExistsResponse
 import xyz.nikitacartes.mappinglens.service.ExistsService
 import xyz.nikitacartes.mappinglens.service.VersionService
 import io.ktor.http.*
@@ -38,9 +39,13 @@ fun Route.existsRoutes(existsService: ExistsService, versionService: VersionServ
         val includeVariants = call.booleanQuery("includeVariants", false) ?: return@post
         val versions = versionService.versionRange(version, to, includeVariants, releasesOnly)
             ?: run { call.respond(HttpStatusCode.NotFound, ApiError("version_not_found", "Unknown version in 'from'/'to'", 404)); return@post }
+        // A version without a jar in this namespace keeps its place in the answer, so one such version
+        // does not hide the others.
         val responses = versions.map { v ->
-            existsService.exists(v, body.namespace, body.members)
-                ?: run { call.respond(HttpStatusCode.NotFound, ApiError("not_found", "No named jar for version '$v' (${body.namespace})", 404)); return@post }
+            existsService.exists(v, body.namespace, body.members) ?: ExistsResponse(v, body.namespace, emptyList(), reason = "no-jar")
+        }
+        if (responses.all { it.reason != null }) {
+            call.respond(HttpStatusCode.NotFound, ApiError("not_found", "No named jar for any version of the range (${body.namespace})", 404)); return@post
         }
         call.respond(responses)
     }

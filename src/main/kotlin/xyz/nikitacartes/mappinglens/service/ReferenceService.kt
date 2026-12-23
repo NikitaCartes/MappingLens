@@ -12,6 +12,7 @@ import xyz.nikitacartes.mappinglens.model.ReferenceItem
 import xyz.nikitacartes.mappinglens.model.ReferenceMove
 import xyz.nikitacartes.mappinglens.model.ReferenceResponse
 import xyz.nikitacartes.mappinglens.model.ReferenceSite
+import xyz.nikitacartes.mappinglens.routes.normalizeKey
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.Handle
@@ -105,7 +106,8 @@ class ReferenceService(private val config: AppConfig) {
             if (available.isEmpty()) return null
             val groups = available.flatMap { version ->
                 DeclarationLookup(config, version, namespace, declFallback).use { decls ->
-                    targets.map { target ->
+                    targets.map { query ->
+                        val target = normalizeKey(query)
                         // A key asked under a subclass is answered for the class that declares the member.
                         val normalized = normalizeTarget(decls, target)
                         val found = callers(lookup, decls, version, normalized)
@@ -116,7 +118,7 @@ class ReferenceService(private val config: AppConfig) {
                         }
                         ReferenceGroup(
                             version = version,
-                            query = target,
+                            query = query,
                             references = items(found),
                             resolved = resolved,
                             candidates = candidates,
@@ -147,12 +149,13 @@ class ReferenceService(private val config: AppConfig) {
         exact: Boolean = false,
     ): ReferenceDiffResponse? {
         if (namespace != "yarn" && namespace != "mojmap") return null
+        val target = normalizeKey(query)
         return Lookup(namespace).use { lookup ->
             if (!lookup.has(from) || !lookup.has(to)) return null
             DeclarationLookup(config, from, namespace, declFallback).use { declsFrom ->
                 DeclarationLookup(config, to, namespace, declFallback).use { declsTo ->
-                    val before = sites(lookup, declsFrom, from, query, exact)
-                    val after = sites(lookup, declsTo, to, query, exact)
+                    val before = sites(lookup, declsFrom, from, target, exact)
+                    val after = sites(lookup, declsTo, to, target, exact)
                     val removed = (before.keys - after.keys).sorted()
                     val added = (after.keys - before.keys).sorted()
                     ReferenceDiffResponse(

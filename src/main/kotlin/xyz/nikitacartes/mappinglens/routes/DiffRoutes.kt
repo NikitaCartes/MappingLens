@@ -8,16 +8,19 @@ import io.ktor.server.application.*
 import io.ktor.server.response.*
 import io.ktor.server.routing.*
 
+/** Above the number of source files in a version, so a patch without a `limit` holds every changed file. */
+private const val MAX_PATCH_FILES = 50000
+
 fun Route.diffRoutes(diffService: DiffService, versionService: VersionService) {
     get("/api/v1/diff") {
         val (from, to) = call.versionPair() ?: return@get
         val namespace = call.request.queryParameters["namespace"] ?: "mojmap"
         val type = call.request.queryParameters["type"] ?: "all"
-        val pkg = call.request.queryParameters["package"]
+        val pkg = call.request.queryParameters["package"]?.replace('.', '/')
         val changeType = call.request.queryParameters["changeType"] ?: "all"
         if (!call.ensureOneOf("namespace", namespace, setOf("yarn", "mojmap", "intermediary"))) return@get
         if (!call.ensureOneOf("type", type, setOf("class", "method", "field", "all"))) return@get
-        if (!call.ensureOneOf("changeType", changeType, setOf("added", "removed", "renamed", "all"))) return@get
+        if (!call.ensureOneOf("changeType", changeType, setOf("added", "removed", "renamed", "access", "all"))) return@get
         val limit = call.intQuery("limit", 100, 1, 5000) ?: return@get
         // `includeSynthetic` mirrors `search` with the opposite default: true keeps the current
         // behavior (lambda$ bodies listed), false drops display-name `lambda$` rows from
@@ -26,7 +29,7 @@ fun Route.diffRoutes(diffService: DiffService, versionService: VersionService) {
         // `class=` targets single classes (member-precise, summary matches /diff/files); repeat it
         // to diff several classes at once. `package=` is a package-path prefix over the whole diff.
         // class= wins when both are given.
-        val classes = call.request.queryParameters.getAll("class").orEmpty().filter { it.isNotBlank() }
+        val classes = call.request.queryParameters.getAll("class").orEmpty().filter { it.isNotBlank() }.map(::normalizeClassName)
         if (classes.size > 25) {
             call.respond(HttpStatusCode.BadRequest, ApiError("invalid_query", "At most 25 'class' parameters per request", 400)); return@get
         }
@@ -49,7 +52,7 @@ fun Route.diffRoutes(diffService: DiffService, versionService: VersionService) {
         if (!call.ensureOneOf("format", format, setOf("json", "patch", "git"))) return@get
         if (format == "patch" || format == "git") {
             val context = call.intQuery("context", 3, 0, 20) ?: return@get
-            val limit = call.intQuery("limit", 5000, 1, 50000) ?: return@get
+            val limit = call.intQuery("limit", MAX_PATCH_FILES, 1, MAX_PATCH_FILES) ?: return@get
             val function = call.request.queryParameters["function"]
             val ignoreWhitespace = call.booleanQuery("ignoreWhitespace", false) ?: return@get
             val patch = diffService.diffPatch(from, to, namespace, path, function, context, limit, ignoreWhitespace)
@@ -66,7 +69,7 @@ fun Route.diffRoutes(diffService: DiffService, versionService: VersionService) {
         val path = call.request.queryParameters["file"] ?: call.request.queryParameters["path"]
         val function = call.request.queryParameters["function"]
         val context = call.intQuery("context", 3, 0, 20) ?: return@get
-        val limit = call.intQuery("limit", 5000, 1, 50000) ?: return@get
+        val limit = call.intQuery("limit", MAX_PATCH_FILES, 1, MAX_PATCH_FILES) ?: return@get
         val ignoreWhitespace = call.booleanQuery("ignoreWhitespace", false) ?: return@get
         val format = call.request.queryParameters["format"] ?: "patch"
         if (!call.ensureOneOf("format", format, setOf("json", "patch", "git"))) return@get
@@ -83,7 +86,7 @@ fun Route.diffRoutes(diffService: DiffService, versionService: VersionService) {
  * False after answering 404 or 422. The source files are compared by path in one namespace, so a
  * version without that namespace would report every file of the other version as added.
  */
-private suspend fun ApplicationCall.sourcesComparable(
+internal suspend fun ApplicationCall.sourcesComparable(
     versionService: VersionService,
     from: String,
     to: String,

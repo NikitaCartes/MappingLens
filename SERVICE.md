@@ -20,8 +20,9 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
 | Feature               | Description                                                                          |
 |-----------------------|--------------------------------------------------------------------------------------|
 | Mapping search        | FTS5 search over classes, methods and fields in one version. Each row carries the name in every namespace. |
+| Source search         | Full-text search over the decompiled sources of one version or of all versions.      |
 | Name translation      | Translates one name, or a batch of keys, between namespaces.                         |
-| Symbol diff           | Added, removed and renamed classes, methods and fields between two versions.         |
+| Symbol diff           | Added, removed and renamed classes, methods and fields between two versions, and the ones with other modifiers. |
 | Source diff           | Changed files, and a unified or git patch of the source.                             |
 | Version history       | One class or member across every version, as ranges that share an answer.            |
 | Method body hash      | One method's body hashed for each version of a range, equal neighbours collapsed.    |
@@ -34,7 +35,7 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
 | Mixin target matrix   | A set of mixin targets checked against every version of a range.                     |
 | Source tokens         | Each `.java` identifier resolved to owner, name and descriptor.                      |
 | Blame                 | The version that last changed each line of a class source.                           |
-| Versions              | Indexed versions with namespace flags, counts and semver order.                      |
+| Versions              | Indexed versions with namespace flags, counts, data version, pack versions and semver order. |
 | Resource explorer     | Every Minecraft resource of every version from 1.14 on, from a clone of `misode/mcmeta`. Optional. |
 | OpenAPI / Swagger     | `/openapi.json`, `/openapi.yaml`, and Swagger UI at `/docs`.                         |
 | Frontend explorer     | Browser UI over the mappings and the resources.                                      |
@@ -50,6 +51,7 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
     `remapped-mc/<version>/`), plus `yarn`, `mojmap` and `intermediary`.
   - `serve` needs the index at `database.path` and the search index beside it
     (`mappinglens.db` gives `mappinglens-search.db`). It exits at startup when either is missing.
+    Without `mappinglens-sources.db`, `/search/source` alone answers `404`.
     Source repositories are not needed at startup, but `diff`, `bytecode` and `source` read jars
     from `artifact-store` during the request.
   - `/openapi.*` and `/docs` need the classpath resource `openapi/mappinglens-api.yaml`.
@@ -57,10 +59,10 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
     (`mappinglens-resources.db`), built by `index-resources`. Without them the `/api/v1/resources`
     endpoints answer `404 resources_disabled`.
 
-> **Schema compatibility.** An index missing `versions.sort_index`, `classes.presence` or
-> `versions.class_count` makes `serve` fail with `500 no such column: ...`. One `index` run adds
-> every column; `dev/migrate-version-counts.sql` adds and fills the count columns without a
-> rebuild. An index built before `mappinglens-search.db` carries the old `search_index` table
+> **Schema compatibility.** `serve` adds the columns that an index of an earlier version lacks. The
+> values stay null until an `index` run reads the versions again. That run finds the versions that an
+> indexer with another row format wrote. `dev/migrate-version-counts.sql` fills the count columns
+> without a rebuild. An index built before `mappinglens-search.db` carries the old `search_index` table
 > inside the main file: one `index` run builds the per-version tables and drops it, and `VACUUM`
 > then returns 14.9 GB to the file system.
 
@@ -135,7 +137,7 @@ and a cache-headers plugin for successful `/api/v1` responses.
 ./gradlew run --args="index"
 
 # 1a. Rebuild only the given versions. `-versions` overrides `indexing.initial-versions`;
-#     a version already indexed also needs `-force`.
+#     a version whose files did not change also needs `-force`.
 ./gradlew run --args="index -force -versions=1.21.4,26.2"
 
 # 1b. Build the resource index (optional). Needs mappinglens.resources.repo.
@@ -153,7 +155,9 @@ npm run build                            # static bundle in dist/
 ```
 
 `main()` reads `args[0]` as the subcommand only when it does not start with `-`. Any token other
-than `index`, `index-resources` or `serve` prints usage and exits with code 2. `index` exits with code
+than `index`, `index-resources` or `serve` prints usage and exits with code 2. `index` skips a version
+when it was read from the files that the store holds now, by name and size. A new yarn build, a new
+jar or a new intermediary file makes the next run read the version again. `index` exits with code
 1 when a version failed. The other versions are in the index then.
 
 For production, deploy `dist/` as static files and proxy `/api` to a running `serve`. Set `X-Real-IP`
@@ -184,7 +188,7 @@ build context for both images is the project root, and volumes are declared in t
 |------------------------------------|-----------------------------------------------------------------|
 | `artifact-store/`                  | GitCraft's artifact store                                       |
 | `repos/yarn`, `repos/mojmap`       | Git repositories of decompiled source                           |
-| `index/mappinglens.db`             | SQLite index                                                    |
+| `index/mappinglens.db`             | SQLite index, with the other index files beside it              |
 | `mcmeta/`                          | Clone of `misode/mcmeta`, unless `MCMETA_BRANCHES` is empty     |
 | `state/`                           | Update-cycle markers, including the store snapshot `store.files` |
 | `gradle/`                          | Gradle home for the GitCraft runs                               |
@@ -197,17 +201,21 @@ build context for both images is the project root, and volumes are declared in t
 3. A published yarn build newer than the one in the store, or no yarn on disk, triggers the `yarn`
    preset.
 4. Indexing, which is the only step that indexes, and which reads the store rather than a build's
-   exit code: `index -force -versions=<...>` for versions whose files differ from
-   `state/store.files`, then a plain `index` for versions missing from the database. The snapshot is
-   written only after success, so a version that failed is tried again in the next cycle.
-5. The resource explorer, unless `MCMETA_BRANCHES` is empty. A branch tip that moved rebuilds
-   `index/mappinglens-resources.db` in full.
+   exit code. `state/store.files` holds the checksum of the program and the name and the size of every
+   mapping file and jar. When the snapshot differs, a plain `index` reads the versions whose files
+   changed. The snapshot is written only after success, so a version that failed is tried again in the
+   next cycle.
+5. The resource explorer, unless `MCMETA_BRANCHES` is empty. A branch tip that moved, or an update of
+   the image, rebuilds `index/mappinglens-resources.db` in full.
 6. A change in either index restarts `serve`, once per cycle.
 
 `serve` runs in a loop of its own, which starts it again 5 seconds after it exits. An
 `OutOfMemoryError` ends the process, because a server without memory keeps its port open and answers
 with errors. The `HEALTHCHECK` of the image reads `/health` once `serve` has started. The container
 counts as healthy during the first index build.
+
+An update of the image runs `index` once. When the row format changed, that run reads every version
+again, which takes about an hour. `serve` answers from the old rows meanwhile.
 
 Every version is compared, not only recent ones. When no mapping repository has moved and the set
 of unbuildable versions has not changed, the GitCraft run is skipped.
@@ -239,7 +247,8 @@ The build args `GITCRAFT_REPO` and `GITCRAFT_REF` set where GitCraft comes from.
 ## Endpoints
 
 Base prefix: `/api/v1`. Every endpoint is `GET` unless noted. `{className...}` and `{name...}` are
-catch-all segments: the remaining path joins into a class internal name.
+catch-all segments: the remaining path joins into a class internal name. A class name can have slashes
+or dots everywhere, and `Outer.Inner` names a nested class.
 
 ### Meta (not rate-limited)
 
@@ -251,7 +260,8 @@ catch-all segments: the remaining path joins into a class internal name.
 | `GET /openapi.yaml` | OpenAPI 3.1 as YAML                         |
 | `GET /docs`         | Swagger UI                                  |
 
-`/health` answers `{status, versions, latestRelease, indexedAt}`. `versions` counts the variants too.
+`/health` answers `{status, version, versions, latestRelease, indexedAt}`. `version` is the version of
+the program, and `versions` counts the variants too.
 When the index files are not readable, the answer is `503 unhealthy`.
 
 ### Versions
@@ -268,13 +278,18 @@ default-version choice, because one build listed twice reads as two versions.
 `includeVariants=true` brings them back on `/versions`, `/history` and `/references`. A variant
 answers by name either way.
 
+`protocolVersion`, `dataVersion`, `resourcePackVersion`, `dataPackVersion` and `javaVersion` come from
+the `version.json` inside the Minecraft jar. The pack versions are strings, because the format has a
+minor part since 25w31a, for example `88.0`. A field is null when the version does not publish it.
+
 ### Search
 
-| Endpoint             | Description                                                            |
-|----------------------|------------------------------------------------------------------------|
-| `GET /api/v1/search` | FTS search over classes, methods and fields in one version             |
+| Endpoint                    | Description                                                                      |
+|-----------------------------|----------------------------------------------------------------------------------|
+| `GET /api/v1/search`        | FTS search over classes, methods and fields in one version                       |
+| `GET /api/v1/search/source` | Full-text search over the decompiled sources of one version or of all versions   |
 
-Parameters: `q` (required, and it accepts `Owner#member`, `Owner.member` or `Owner/member`),
+Parameters of `/search`: `q` (required, and it accepts `Owner#member`, `Owner.member` or `Owner/member`),
 `version` (default: the latest release), `type` (`class`/`method`/`field`/`all`), `namespace`
 (`yarn`/`mojmap`/`intermediary`/`all`), `limit` (1 to 200, default 50), `offset`, `exact`,
 `includeSynthetic` (default `false`). An unknown `version` returns `404`.
@@ -294,6 +309,16 @@ derived from the bm25 rank of that one query and compares one call's results onl
 
 `includeSynthetic` decides whether javac lambda bodies are returned; a row that is kept carries
 `synthetic: true`.
+
+`/search/source` takes `q` (required), `namespace` (`yarn`/`mojmap`, default `mojmap`), `version`,
+`limit` (1 to 100, default 20) and `offset`. A file matches when it holds the words of `q` in this
+order. Case and the characters between the words do not matter. The last word can be the start of a
+longer word, unless another character closes it, as in `nextInt(`.
+
+Each result is one file: `path`, `class`, `matches`, and the first five matching `lines`. Without
+`version` the search covers every version. `firstVersion` and `lastVersion` name the oldest and the
+newest version whose copy of the file matches, and `versions` counts them. The lines then come from
+`lastVersion`. `totalFiles` counts every file that matches.
 
 ### Translate
 
@@ -315,7 +340,7 @@ resolves only when the name has a single match: an overloaded name gives `transl
 
 | Endpoint                 | Description                                                                                                      |
 |--------------------------|------------------------------------------------------------------------------------------------------------------|
-| `GET /api/v1/diff`       | Symbol diff (added, removed, renamed classes/methods/fields) plus a summary                                      |
+| `GET /api/v1/diff`       | Symbol diff (added, removed, renamed, access changed) plus a summary                                             |
 | `GET /api/v1/diff/files` | Changed files (`format=json`), or a raw patch (`format=patch`/`git`)                                             |
 | `GET /api/v1/diff/patch` | Unified or git patch of the source (`path`/`file`/`function` filters, `context`, `limit`), or JSON with metadata |
 
@@ -327,6 +352,11 @@ Parameters: `from`, `to` (required); `namespace` (for `/diff`: `yarn`/`mojmap`/`
 - `package` is a package-path prefix read in `namespace`. `class` targets exactly one class by
   internal name and lists its added, removed and renamed members with `owner` and JVM `descriptor`.
   `class` wins when both are given.
+- `accessChanged` lists the declarations of both versions with another visibility, or with another
+  `static`, `final` or `abstract`. `oldAccess` and `newAccess` hold the modifiers. `changeType=access`
+  keeps this list alone. The obfuscation widens some members, for example `private` to package-private.
+  Between an obfuscated and an unobfuscated version, such a difference is not reported.
+- A patch without `limit` holds every changed file. The patch between 1.21.11 and 26.2 has 39 MB.
 - `/diff/files?format=patch` and `/diff/patch` take `ignoreWhitespace` (default `false`), which
   collapses hunks that differ only in decompiler cosmetics. Patches are minimal by construction
   (Myers O(ND) diff).
@@ -441,8 +471,9 @@ the result; alignment is always Yarn to Mojmap).
 
 Response: the obf-keyed member table, including members present on only one side. No source is read.
 Per-member `status`: `matched`, `yarnOnly`, `mojmapOnly`, `unmappedYarn`, `synthetic`,
-`initializer` or `unmapped`. Class-level `presence`: `both`, `yarn_only` or `mojmap_only`. `422`
-when the requested `from` namespace is unavailable for that version.
+`initializer` or `unmapped`. Class-level `presence`: `both`, `yarn_only` or `mojmap_only`. `access` on
+the class and on each member holds the modifiers, for example `private final`. `422` when the requested
+`from` namespace is unavailable for that version.
 
 ### Bytecode and source
 
@@ -546,6 +577,9 @@ A key given without a descriptor is a resolve rather than an existence check: in
 `false` it answers with `candidates`, every declaration under that name in key form, with no ranking
 and no fuzzy matching. `closest` and `reason` stay null.
 
+With `to`, `exists` answers one object for each version of the range. A version without a named jar
+answers with empty `results` and `reason: "no-jar"`. The status is `404` when no version has a jar.
+
 ### Resources
 
 | Endpoint                         | Description                                                                          |
@@ -609,10 +643,11 @@ When no clone is configured, or its index was never built, every endpoint answer
 ## What the index stores
 
 The SQLite index holds `versions` (metadata, semver order, counts) and unified obf-keyed rows in
-`classes`/`methods`/`fields` (with `presence` in `{both, yarn_only, mojmap_only}`). It stores no
-decompiled source, bytecode or git blobs; those are read on demand from the read-only store.
+`classes`/`methods`/`fields` (with `presence` in `{both, yarn_only, mojmap_only}` and the access
+flags). It stores no decompiled source, bytecode or git blobs; those are read on demand from the
+read-only store. `versions.inputs` holds the row format and the files that each version was read from.
 
-Four files sit beside it. The reference index and the declaration index hold the name and the size of
+Five files sit beside it. The reference index and the declaration index hold the name and the size of
 the jar each (version, namespace) was built from. An `index` run rebuilds a pair when its jar changed,
 which a new yarn build causes:
 
@@ -625,6 +660,12 @@ which a new yarn build causes:
   element kind in its low two bits. 52.3M rows make 5.3 GB, where the single table it replaces held
   14.9 GB. The file is separate because 526 virtual tables add about 2600 rows to `sqlite_master`,
   and the server opens a fresh connection per request.
+- **`mappinglens-sources.db`** holds two tables for each namespace: the distinct texts of each source
+  path, by content hash, and a contentless FTS5 table with their words. Most files stay the same from
+  one version to the next, so a text is indexed once. The `source_files` table of the main index tells
+  which versions hold the text. The matching lines come from the decompiled jar. Ten versions take 73
+  MB, and all versions take about 0.8 GB by estimate. With ten versions, a search takes 40 to 110 ms,
+  and up to 3 seconds for a phrase that thousands of files hold.
 - **`mappinglens-refs.db`** holds one row for each class of each (version, namespace): who
   references each of its members, deflated. Without it the server scans a version's whole named jar
   on the first question about that version, at 0.4 to 0.8s and 34 to 61 MB. A row costs 0.7ms cold and
@@ -651,21 +692,21 @@ which a new yarn build causes:
   from the clone, through `git cat-file`. A build writes `mappinglens-resources.db.tmp` and replaces
   the index at the end, so `serve` answers from the old index until then.
 
-### Members of an unobfuscated release
+### What the jar adds to the mappings
 
-Intermediary names an overriding method only in the class that first declares it, and the name
-propagates down the hierarchy. An obfuscated release hides that, because its mojmap tiny lists every
-declared member. An unobfuscated release has no mojmap tiny, so a mapping-only parse gives it no
-overrides at all.
+Intermediary and yarn name a method only in the class that first declares it, and an overriding method
+gets no row or no name. They do not list a class or a member that keeps its official name either. A
+remapped jar has all of these names, so the index has to have them as well.
 
-The indexer therefore reads the version's own jar for these releases and adds the members the
-mappings leave out. Members the mappings know keep their yarn and intermediary names; the ones only
-the jar knows enter mojmap-only. The classes come from the mappings either way.
+The indexer reads the declarations and the access flags from the jar of each version:
 
-Scale of the gap before the fix: `1.21.11` held 89,606 methods against 56,986 for
-`1.21.11_unobfuscated`, and a `/diff` between the two reported 32,355 methods removed with nothing
-having changed. Fields were within 1%, because a field is never overridden. An index built before
-this fix carries the gap until the affected versions are re-indexed.
+- An override takes the names of the nearest declaration above it. `/search` lists the declaration
+  first, and a search for `method_5773` finds the declaration alone.
+- A class or a member that keeps its official name has that name in every namespace.
+- A version without a mojmap file gets a row for each declaration that the mappings leave out. An
+  unobfuscated release also gets the classes that only the jar has.
+- The access flags of a nested class come from its `InnerClasses` entry, because the class header
+  cannot say `private`, `protected` or `static`.
 
 ---
 

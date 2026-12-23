@@ -3,7 +3,8 @@
 Parameters and behavior, one section per endpoint. For an example response, see `responses.md`.
 
 Every path below is relative to `127.0.0.1:8080`. Unless a section says otherwise, `namespace`
-accepts `yarn` or `mojmap` and defaults to `mojmap`. Unknown query parameters are ignored.
+accepts `yarn` or `mojmap` and defaults to `mojmap`. Unknown query parameters are ignored. A class
+name can have slashes or dots everywhere, and `Outer.Inner` names a nested class.
 
 ## Scope: vanilla declarations only
 
@@ -31,6 +32,9 @@ anchors and `fabric.mod.json` constraints are out of scope.
   - `hasMojmap` is true on Mojang's unobfuscated releases, which publish no mappings of their own:
     the jar already carries the Mojang names, so `official` is the mojmap namespace. On those
     versions `obfuscated` and `mojmap` return the same name.
+  - `dataVersion`, `protocolVersion`, `resourcePackVersion`, `dataPackVersion` and `javaVersion` come
+    from the `version.json` of the game. Read them for `pack.mcmeta` or for a data fixer. The pack
+    versions are strings such as `88.0`. A field is null when the version does not publish the number.
 - `GET /api/v1/versions/{version}` gets metadata for one indexed version. Use it as the
   single-version probe instead of dumping the whole list: one object with the counts and flags
   for exactly that id. `404` when the version is not indexed.
@@ -71,6 +75,23 @@ anchors and `fabric.mod.json` constraints are out of scope.
   the name moves between versions.
 - One `mojmap` name appears more than once when the method is overloaded. Those rows differ only in
   `mojmapDescriptor`.
+
+## Source search
+
+`GET /api/v1/search/source?q={text}&namespace={namespace}&version={version}&limit={limit}&offset={offset}`
+
+- Finds the files whose decompiled source holds the words of `q` in this order. Case and the characters
+  between the words do not matter: `level.getBlockState(pos` works as copied from the code.
+- The last word can be the start of a longer word. Close the word with another character to stop that:
+  `nextInt(` does not find `nextIntBetween`.
+- Without `version` the search covers every version. `firstVersion` and `lastVersion` name the oldest
+  and the newest version whose copy of the file matches, and `versions` counts them.
+- `matches` and `lines` describe the source of `version`, or of `lastVersion` without one. `lines` holds
+  the first five lines that match.
+- `limit` is 1-100, default 20. `totalFiles` counts every file that matches, not only the page.
+- **Use it for what no name search finds**: a string constant, a number, or an expression. Use
+  `/references` for the callers of a known member, because that answer is exact.
+- `400` when `q` has no letter or digit. `422` when `version` lacks the namespace.
 
 ## Body hash (did a method body change?)
 
@@ -124,9 +145,12 @@ anchors and `fabric.mod.json` constraints are out of scope.
 `GET /api/v1/diff?from={fromVersion}&to={toVersion}&namespace={namespace}&type={type}&package={packagePrefix}&class={classInternalName}&changeType={changeType}&limit={limit}`
 
 - `namespace`: `yarn`, `mojmap` or `intermediary`. `changeType`: `added`, `removed`, `renamed`,
-  `all`.
-- `limit` (default 100, 1-5000) cuts **each** bucket: `added`, `removed` and `renamed` each hold
-  at most `limit` entries. `summary` always counts the whole diff, and `truncated` reads true
+  `access`, `all`.
+- `accessChanged` lists the declarations of both versions with another visibility, or with another
+  `static`, `final` or `abstract`. `oldAccess` and `newAccess` hold the modifiers, for example
+  `private final`. A member that also got a new name is in `renamed` as well.
+- `limit` (default 100, 1-5000) cuts **each** bucket: `added`, `removed`, `renamed` and
+  `accessChanged` each hold at most `limit` entries. `summary` always counts the whole diff, and `truncated` reads true
   when any cut dropped an entry. The whole-diff shape and the `class=` shape below share this
   schema.
 - `package` and `class` are mutually exclusive, and `class` wins if both are given:
@@ -162,6 +186,8 @@ anchors and `fabric.mod.json` constraints are out of scope.
 - `function`: method filter, such as `getDefaultState` or `Block#getDefaultState`. The patch keeps the
   hunks inside the declarations of that method.
 - `context`: hunk context lines (0-20, default 3).
+- `limit`: files in the patch. Without `limit` the patch holds every changed file, which can be 40 MB
+  between two releases. Set `path` or `file` for one part.
 - `ignoreWhitespace` (default `false`): collapses hunks that differ only in whitespace, line breaks
   or reindentation. Also available on `/diff/files?format=patch`.
 - `format`: `patch` or `git` returns `text/x-diff`; `json` returns metadata plus the patch string.
@@ -227,6 +253,8 @@ anchors and `fabric.mod.json` constraints are out of scope.
 - Per-member `status`: `matched`, `yarnOnly`, `mojmapOnly`, `unmappedYarn`, `synthetic`,
   `initializer`, or `unmapped` when neither namespace names the member. Class-level `presence`:
   `both`, `yarn_only`, `mojmap_only`.
+- `access` on the class and on each member holds the modifiers, for example `private final` or
+  `package-private static`.
 - `422` when the requested namespace is unavailable for that version.
 
 ## Source
@@ -391,6 +419,10 @@ anchors and `fabric.mod.json` constraints are out of scope.
   field in one request instead of many `search`/`source` calls. It checks one version; use
   `/validate` for a range.
 
+- `?to={version}` checks a range and answers one object per version, oldest first. A version without a
+  named jar answers with empty `results` and `reason: "no-jar"`. That object says nothing about the
+  keys. `404` when no version of the range has a jar.
+
 ## Validate (mixin targets across a version range)
 
 `POST /api/v1/validate?from={version}&to={version}&releasesOnly={bool}&includeVariants={bool}` with:
@@ -480,7 +512,7 @@ Optional. A deployment without an mcmeta clone answers every one of these `404 r
 
 ## Meta / health
 
-`GET /health` answers `{status, versions, latestRelease, indexedAt}`, or `503` when the index is not
+`GET /health` answers `{status, version, versions, latestRelease, indexedAt}`, or `503` when the index is not
 readable. It is not rate-limited. To probe a deployment, read single-version counts from `GET /api/v1/versions/{version}` and features from
 `GET /api/v1/resources/versions` (`404 resources_disabled` when disabled).
 `GET /openapi.yaml`, `GET /openapi.json`, and `GET /docs` (Swagger UI).

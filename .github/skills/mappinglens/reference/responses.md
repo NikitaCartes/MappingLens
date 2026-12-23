@@ -10,7 +10,8 @@ declarations; loader-patched members and loader APIs never appear here.
 ```json
 {"versions": [
   {"id": "1.21.11", "releaseType": "release", "releaseTime": "2025-12-09T12:23:30+00:00",
-   "protocolVersion": 774, "hasYarn": true, "hasMojmap": true, "hasIntermediary": true,
+   "protocolVersion": 774, "dataVersion": 4671, "resourcePackVersion": "75.0", "dataPackVersion": "94.1",
+   "javaVersion": 21, "hasYarn": true, "hasMojmap": true, "hasIntermediary": true,
    "variantOf": null, "classCount": 10291, "methodCount": 89606, "fieldCount": 45679,
    "indexedAt": "2026-08-16T23:51:04.726392807Z"}
 ]}
@@ -51,6 +52,16 @@ declarations; loader-patched members and loader APIs never appear here.
 Recall is prefix-on-token: a mid-name substring misses. Retry with the simple name, `exact=true`,
 or `namespace=all`. An inherited member answers under its declaring class.
 
+## `/search/source`
+
+```json
+{"query": "level.random.nextInt(", "namespace": "mojmap", "version": "26.2", "totalFiles": 3, "results": [
+  {"path": "net/minecraft/world/level/NaturalSpawner.java", "class": "net/minecraft/world/level/NaturalSpawner",
+   "firstVersion": "1.16_combat-5", "lastVersion": "26.3-snapshot-9", "versions": 7, "matches": 7,
+   "lines": [{"line": 175, "text": "x += level.random.nextInt(6) - level.random.nextInt(6);"}]}
+]}
+```
+
 ## `/translate`
 
 ```json
@@ -77,19 +88,26 @@ The translated name is `output.name`.
 ```json
 {"from": "1.21.10", "to": "1.21.11", "namespace": "mojmap",
  "changes": {
-   "added": [],
-   "removed": [{"type": "method", "name": "getRandomSequences", "intermediary": null,
-                "owner": "net/minecraft/server/level/ServerLevel",
-                "intermediaryDescriptor": "()Lnet/minecraft/class_8565;",
-                "oldName": null, "newName": null}],
-   "renamed": []},
-  "summary": {"classesAdded": 0, "classesRemoved": 0, "classesRenamed": 0,
-              "methodsAdded": 7, "methodsRemoved": 66, "methodsRenamed": 18,
-              "fieldsAdded": 0, "fieldsRemoved": 1, "fieldsRenamed": 0},
+   "added": [{"type": "method", "name": "<init>", "intermediary": "<init>",
+              "owner": "net/minecraft/client/renderer/texture/Stitcher",
+              "intermediaryDescriptor": "(IIII)V",
+              "oldName": null, "newName": null, "oldAccess": null, "newAccess": null}],
+   "removed": [{"type": "method", "name": "<init>", "intermediary": "<init>",
+                "owner": "net/minecraft/client/renderer/texture/Stitcher",
+                "intermediaryDescriptor": "(III)V",
+                "oldName": null, "newName": null, "oldAccess": null, "newAccess": null}],
+   "renamed": [],
+   "accessChanged": [{"type": "method", "name": "smallestFittingMinTexel", "intermediary": "method_4551",
+                      "owner": "net/minecraft/client/renderer/texture/Stitcher",
+                      "intermediaryDescriptor": "(II)I", "oldName": null, "newName": null,
+                      "oldAccess": "package-private static", "newAccess": "private static"}]},
+  "summary": {"classesAdded": 0, "classesRemoved": 0, "classesRenamed": 0, "classesAccessChanged": 0,
+              "methodsAdded": 1, "methodsRemoved": 1, "methodsRenamed": 0, "methodsAccessChanged": 1,
+              "fieldsAdded": 1, "fieldsRemoved": 0, "fieldsRenamed": 0, "fieldsAccessChanged": 0},
   "truncated": false}
 ```
 
-`limit` cuts each of `added`/`removed`/`renamed` while `summary` counts the whole diff, so
+`limit` cuts each of `added`/`removed`/`renamed`/`accessChanged` while `summary` counts the whole diff, so
 `truncated: true` means entries were dropped. The whole-diff shape and the `?class=` shape
 share this schema.
 
@@ -165,9 +183,9 @@ change is sometimes invisible in `members[].intermediaryDescriptor`.
 {"version": "1.21.11", "from": "yarn", "to": "mojmap", "obf": "dzq",
  "intermediary": "net/minecraft/class_2248",
  "yarnClass": "net/minecraft/block/Block", "mojmapClass": "net/minecraft/world/level/block/Block",
- "presence": "both",
+ "presence": "both", "access": "public",
  "members": [{"kind": "method", "obfName": "a", "obfDesc": "(D)Lfug;", "intermediary": "method_66393",
-              "yarn": "createCubeShape", "mojmap": "cube", "status": "matched"}]}
+              "yarn": "createCubeShape", "mojmap": "cube", "status": "matched", "access": "public static"}]}
 ```
 
 ## `/source/{version}/{className}`

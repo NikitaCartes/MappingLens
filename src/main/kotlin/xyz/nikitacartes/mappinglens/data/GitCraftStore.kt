@@ -1,18 +1,22 @@
 package xyz.nikitacartes.mappinglens.data
 
 import xyz.nikitacartes.mappinglens.config.AppConfig
+import xyz.nikitacartes.mappinglens.db.JarStamps
 import xyz.nikitacartes.mappinglens.ingestion.CorrespondenceResolver
+import xyz.nikitacartes.mappinglens.ingestion.JarDeclarations
 import xyz.nikitacartes.mappinglens.ingestion.MojmapMerge
 import xyz.nikitacartes.mappinglens.ingestion.TinyV2Parser
 import xyz.nikitacartes.mappinglens.ingestion.UnifiedClassEntry
-import xyz.nikitacartes.mappinglens.ingestion.UnifiedMemberEntry
 import xyz.nikitacartes.mappinglens.ingestion.UnobfuscatedJarScanner
 import xyz.nikitacartes.mappinglens.version.VersionCatalog
 import xyz.nikitacartes.mappinglens.version.VersionMeta
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
@@ -173,25 +177,51 @@ class GitCraftStore(
     private fun cachedJar(key: String, resolve: () -> Path?): Path? =
         jarCache.computeIfAbsent(key) { Optional.ofNullable(resolve()) }.orElse(null)
 
+    /** The numbers of `version.json`. A pack version is text, because it has a minor part since 25w31a. */
+    data class GameInfo(
+        val protocolVersion: Int?,
+        val dataVersion: Int?,
+        val resourcePackVersion: String?,
+        val dataPackVersion: String?,
+        val javaVersion: Int?,
+    )
+
     /**
-     * Network protocol version, read from the `version.json` that Minecraft's own jar carries at its
-     * root (present since 18w47b). No Mojang launcher manifest holds this number, so the jar is the
-     * only source. Null for the versions published before that file existed, and for a version whose
-     * jars are not in the store.
+     * The `version.json` that Minecraft's own jar carries at its root (present since 18w47b). No
+     * Mojang launcher manifest holds these numbers, so the jar is the only source. Null for the
+     * versions published before that file existed, and for a version whose jars are not in the store.
      */
-    fun protocolVersion(version: String): Int? {
+    fun gameInfo(version: String): GameInfo? {
         val jar = obfMergedJar(version) ?: remappedJar(version, "mojmap") ?: remappedJar(version, "yarn") ?: return null
         return try {
             ZipFile(jar.toFile()).use { zip ->
                 val entry = zip.getEntry("version.json") ?: return null
-                val obj = zip.getInputStream(entry).use { json.parseToJsonElement(it.reader().readText()) }
-                (obj as? JsonObject)?.get("protocol_version")?.jsonPrimitive?.intOrNull
+                val obj = zip.getInputStream(entry).use { json.parseToJsonElement(it.reader().readText()) }.jsonObject
+                GameInfo(
+                    protocolVersion = obj.number("protocol_version"),
+                    dataVersion = obj.number("world_version"),
+                    resourcePackVersion = packVersion(obj["pack_version"], "resource"),
+                    dataPackVersion = packVersion(obj["pack_version"], "data"),
+                    javaVersion = obj.number("java_version"),
+                )
             }
         } catch (e: Exception) {
-            log.warn("Failed to read the protocol version from {}: {}", jar, e.message)
+            log.warn("Failed to read version.json from {}: {}", jar, e.message)
             null
         }
     }
+
+    /**
+     * The pack format of one [kind]. Mojang wrote one number for both kinds, then a number for each
+     * (20w45a), then a major and a minor part for each (25w31a).
+     */
+    private fun packVersion(value: JsonElement?, kind: String): String? {
+        val formats = value as? JsonObject ?: return (value as? JsonPrimitive)?.contentOrNull
+        val major = formats.number("${kind}_major") ?: return formats.number(kind)?.toString()
+        return "$major.${formats.number("${kind}_minor") ?: 0}"
+    }
+
+    private fun JsonObject.number(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 
     private fun firstJar(dir: Path, prefix: String): Path? {
         if (!dir.exists() || !dir.isDirectory()) return null
@@ -255,14 +285,42 @@ class GitCraftStore(
     private fun unobfuscatedJar(version: String): Path? =
         remappedJar(version, "mojmap") ?: obfMergedJar(version)
 
+    /** The jar whose names are the `official` namespace of the version. */
+    private fun officialJar(src: VersionSources): Path? = src.unobfuscatedJar ?: obfMergedJar(src.canonical)
+
+    /**
+     * Everything the index reads for [version]: the format of the rows, and the name and the size of
+     * each file. A version is indexed again when this set gains an entry, which happens when a new
+     * yarn build, a jar or an intermediary file lands after the version was indexed. An entry that
+     * goes away does not count, so a store that drops its jars keeps its index.
+     */
+    fun inputs(version: String): Set<String> {
+        val src = resolve(version)
+        val files = listOfNotNull(src.intermediary, src.unobfuscatedIntermediary, src.yarn, officialJar(src)) +
+            src.mojmaps + mappings.mapNotNull { decompiledJar(version, it) }
+        return files.mapTo(sortedSetOf("format $INDEX_FORMAT"), JarStamps::of)
+    }
+
     // ---------------------------------------------------------------- parse convenience
 
     /**
-     * Resolve, parse and join all of a version's mappings into the unified obf-keyed view. Used by
-     * the offline indexer; the server never calls this.
+     * Resolve, parse and join all of a version's mappings into the unified obf-keyed view, with the
+     * access flags and the names that only the jar tells. Used by the offline indexer; the server
+     * never calls this.
      */
     fun parseUnified(version: String): List<UnifiedClassEntry> {
         val src = resolve(version)
+        val classes = parseMappings(src)
+        val jar = officialJar(src) ?: return classes
+        val official = when {
+            src.officialIsMojmap -> JarDeclarations.Official.MOJMAP
+            src.hasMojmap -> JarDeclarations.Official.LISTED
+            else -> JarDeclarations.Official.UNLISTED
+        }
+        return JarDeclarations.join(classes, JarDeclarations.scan(jar), official, src.hasIntermediaryNames, src.hasYarn)
+    }
+
+    private fun parseMappings(src: VersionSources): List<UnifiedClassEntry> {
         if (src.unobfuscated && src.unobfuscatedJar != null) {
             return UnobfuscatedJarScanner.scan(
                 src.unobfuscatedJar,
@@ -277,57 +335,7 @@ class GitCraftStore(
         // An unobfuscated release that yarn covers: the `official` namespace of the yarn tiny holds
         // the Mojang name, and no mojmap tiny exists to carry it. Read the mojmap namespace off
         // official, otherwise the version reaches the index with yarn names alone.
-        val named = unified.map(::mojmapFromOfficial)
-        val jar = src.unobfuscatedJar ?: return named
-        return withDeclaredMembers(named, UnobfuscatedJarScanner.scan(jar))
-    }
-
-    /**
-     * Adds the members the mappings do not list. Intermediary names an overriding method only in the
-     * class that first declares it, and the name propagates down the hierarchy instead of being
-     * written again for each subclass. An obfuscated release hides that, because its mojmap tiny
-     * lists every declared member and fills the gap. An unobfuscated release has no mojmap tiny, so
-     * without this every override reaches the index as if the subclass did not declare it: 1.21.11
-     * indexed through yarn holds 56,986 methods against 89,606 for the same build indexed through
-     * its mojmap tiny, and `/diff` between the two reports 32,355 phantom removals.
-     *
-     * The jar carries the declaration itself, so it decides what exists. Members the mappings do
-     * know keep their yarn and intermediary names; the ones only the jar knows enter mojmap-only,
-     * which is what they are.
-     *
-     * ponytail: members only. Classes agree to within 0.2% (10,272 against 10,291 on 1.21.11) and a
-     * class the mappings miss would need presence and package fields invented for it. Widen this to
-     * classes if that delta ever turns out to matter.
-     *
-     * Pure over the two lists (no jar, no config), so it is unit-testable.
-     */
-    internal fun withDeclaredMembers(
-        entries: List<UnifiedClassEntry>,
-        declared: List<UnifiedClassEntry>,
-    ): List<UnifiedClassEntry> {
-        val byName = declared.associateBy { it.mojmapName }
-        return entries.map { cls ->
-            val fromJar = byName[cls.mojmapName] ?: return@map cls
-            cls.copy(
-                methods = cls.methods + missingMembers(cls.methods, fromJar.methods),
-                fields = cls.fields + missingMembers(cls.fields, fromJar.fields),
-            )
-        }
-    }
-
-    /**
-     * The [fromJar] members absent from [mapped], keyed by (name, descriptor) — both sides spell the
-     * name the same way here, because `official` is the Mojang name on these versions. The official
-     * name is copied onto the additions for the same reason, so every row of the version keeps
-     * answering to the obf-keyed joins that Compare and Diff run.
-     */
-    private fun missingMembers(
-        mapped: List<UnifiedMemberEntry>,
-        fromJar: List<UnifiedMemberEntry>,
-    ): List<UnifiedMemberEntry> {
-        val known = mapped.mapTo(HashSet()) { it.mojmapName to it.obfDesc }
-        return fromJar.filter { (it.mojmapName to it.obfDesc) !in known }
-            .map { it.copy(obfName = it.mojmapName) }
+        return unified.map(::mojmapFromOfficial)
     }
 
     /** Every class of an unobfuscated release exists in both namespaces, hence `PRESENCE_BOTH`. */
@@ -363,5 +371,10 @@ class GitCraftStore(
             n.contains("-yarn-build.") && n.endsWith(".tiny") -> n.substringBefore("-yarn-build.")
             else -> null
         }
+    }
+
+    companion object {
+        /** The format of the indexed rows. Raise it when the same files give different rows. */
+        const val INDEX_FORMAT = 1
     }
 }

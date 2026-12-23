@@ -2,27 +2,75 @@ import { useEffect, useMemo, useState } from "react";
 import { DiffEditor, Editor } from "@monaco-editor/react";
 import { Button, Segmented, Select, Spin, Tabs } from "antd";
 import { fetchBytecode, fetchDiff, fetchDiffFiles, fetchPatch, fetchSource, patchDownloadUrl, ApiRequestError } from "../api";
-import type { DiffResponse, FileDiffResponse, SourceNamespace, VersionInfo } from "../types";
-import { messageOf } from "../util";
+import type { DiffEntryItem, DiffResponse, FileDiffResponse, SourceNamespace, VersionInfo } from "../types";
+import { availableNamespace, messageOf, simpleClassName } from "../util";
 import { readLink, updateLink } from "../link";
 
 /** Sentinel `selectedFile` meaning "the whole version-to-version patch, all files". */
 const WHOLE_PATCH = "\0whole";
 
-const SUMMARY_ROWS: { label: string; keys: [keyof DiffResponse["summary"], keyof DiffResponse["summary"], keyof DiffResponse["summary"]] }[] = [
-  { label: "Classes", keys: ["classesAdded", "classesRemoved", "classesRenamed"] },
-  { label: "Methods", keys: ["methodsAdded", "methodsRemoved", "methodsRenamed"] },
-  { label: "Fields", keys: ["fieldsAdded", "fieldsRemoved", "fieldsRenamed"] },
+type SymbolType = "class" | "method" | "field";
+type SummaryKey = keyof DiffResponse["summary"];
+
+/** The kinds of symbols, and their counts in the order of [SYMBOL_COLUMNS]. */
+const SUMMARY_ROWS: { label: string; type: SymbolType; keys: [SummaryKey, SummaryKey, SummaryKey, SummaryKey] }[] = [
+  { label: "Classes", type: "class", keys: ["classesAdded", "classesRemoved", "classesRenamed", "classesAccessChanged"] },
+  { label: "Methods", type: "method", keys: ["methodsAdded", "methodsRemoved", "methodsRenamed", "methodsAccessChanged"] },
+  { label: "Fields", type: "field", keys: ["fieldsAdded", "fieldsRemoved", "fieldsRenamed", "fieldsAccessChanged"] },
 ];
+
+const SYMBOL_COLUMNS: { title: string; kind: keyof DiffResponse["changes"] }[] = [
+  { title: "Added", kind: "added" },
+  { title: "Removed", kind: "removed" },
+  { title: "Renamed", kind: "renamed" },
+  { title: "Access changed", kind: "accessChanged" },
+];
+
+/** The rows a column draws before the button for the rest. */
+const FIRST_ROWS = 500;
+
+function SymbolRow({ item }: { item: DiffEntryItem }) {
+  const owner = item.owner && `${simpleClassName(item.owner)}.`;
+  return (
+    <li className="sym" title={item.owner ?? undefined}>
+      {owner && <span className="dim">{owner}</span>}
+      {item.oldName ? `${item.oldName} → ${item.newName}` : (item.name ?? item.intermediary)}
+      {item.oldAccess && <div className="dim">{`${item.oldAccess} → ${item.newAccess}`}</div>}
+    </li>
+  );
+}
+
+function SymbolColumn({ title, items, total }: { title: string; items: DiffEntryItem[]; total: number }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? items : items.slice(0, FIRST_ROWS);
+  return (
+    <div className="symbol-col">
+      <h3>
+        {title} ({total.toLocaleString()})
+      </h3>
+      <ul>
+        {shown.map((item, i) => (
+          <SymbolRow key={i} item={item} />
+        ))}
+      </ul>
+      {shown.length < items.length && (
+        <Button size="small" onClick={() => setAll(true)}>
+          Show {items.length.toLocaleString()}
+        </Button>
+      )}
+      {items.length < total && <p className="hint">The list holds the first {items.length.toLocaleString()}.</p>}
+    </div>
+  );
+}
 
 interface Props {
   versions: VersionInfo[];
   initialTo?: string;
-  namespace: SourceNamespace;
+  namespace: SourceNamespace; // the preference, see `namespace` below
   onNamespace: (ns: SourceNamespace) => void;
 }
 
-export function CompareView({ versions, initialTo, namespace, onNamespace }: Props) {
+export function CompareView({ versions, initialTo, namespace: preferred, onNamespace }: Props) {
   // API returns newest → oldest already.
   const options = versions.map((v) => ({
     value: v.id,
@@ -39,6 +87,13 @@ export function CompareView({ versions, initialTo, namespace, onNamespace }: Pro
   const [from, setFrom] = useState<string | undefined>(link.get("from") ?? defaultFrom);
   const [to, setTo] = useState<string | undefined>(link.get("to") ?? defaultTo);
 
+  // Both versions need names in the namespace they are compared in.
+  const pair = versions.filter((v) => v.id === from || v.id === to);
+  const both = { hasYarn: pair.every((v) => v.hasYarn), hasMojmap: pair.every((v) => v.hasMojmap) };
+  const namespace = availableNamespace(both, preferred);
+
+  const [symbolType, setSymbolType] = useState<SymbolType>("class");
+  const [symbolsLoading, setSymbolsLoading] = useState(false);
   const [diff, setDiff] = useState<DiffResponse | undefined>(undefined);
   const [files, setFiles] = useState<FileDiffResponse | undefined>(undefined);
   const [loading, setLoading] = useState(false);
@@ -54,25 +109,20 @@ export function CompareView({ versions, initialTo, namespace, onNamespace }: Pro
   const [patchStatus, setPatchStatus] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
   const [patchError, setPatchError] = useState<string | undefined>(undefined);
   // Full-file side-by-side comparison (source or bytecode of the class in both versions).
-  const [pair, setPair] = useState<{ from: string; to: string }>({ from: "", to: "" });
+  const [sides, setSides] = useState<{ from: string; to: string }>({ from: "", to: "" });
   const [pairStatus, setPairStatus] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
   const [pairError, setPairError] = useState<string | undefined>(undefined);
 
   useEffect(() => {
     if (!from || !to || from === to) {
-      setDiff(undefined);
       setFiles(undefined);
       return;
     }
     const controller = new AbortController();
     setLoading(true);
     setError(undefined);
-    Promise.all([
-      fetchDiff(from, to, namespace, controller.signal),
-      fetchDiffFiles(from, to, namespace, controller.signal),
-    ])
-      .then(([d, f]) => {
-        setDiff(d);
+    fetchDiffFiles(from, to, namespace, controller.signal)
+      .then((f) => {
         setFiles(f);
         setLoading(false);
       })
@@ -83,6 +133,27 @@ export function CompareView({ versions, initialTo, namespace, onNamespace }: Pro
       });
     return () => controller.abort();
   }, [from, to, namespace]);
+
+  // The counts cover every type. The lists hold one type, so the classes do not push out the methods.
+  useEffect(() => {
+    if (!from || !to || from === to) {
+      setDiff(undefined);
+      return;
+    }
+    const controller = new AbortController();
+    setSymbolsLoading(true);
+    fetchDiff(from, to, namespace, symbolType, controller.signal)
+      .then((d) => {
+        setDiff(d);
+        setSymbolsLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError(messageOf(err));
+        setSymbolsLoading(false);
+      });
+    return () => controller.abort();
+  }, [from, to, namespace, symbolType]);
 
   const openFile = (path: string) => setSelectedFile(path);
 
@@ -139,7 +210,7 @@ export function CompareView({ versions, initialTo, namespace, onNamespace }: Pro
           : (vv: string) => fetchBytecode(vv, className, namespace, controller.signal).then((r) => r.bytecode).catch(emptyOn404);
       Promise.all([side(from), side(to)])
         .then(([a, b]) => {
-          setPair({ from: a, to: b });
+          setSides({ from: a, to: b });
           setPairStatus(a || b ? "ready" : "empty");
         })
         .catch((err: unknown) => {
@@ -243,8 +314,8 @@ export function CompareView({ versions, initialTo, namespace, onNamespace }: Pro
           <DiffEditor
             theme="ml-dark"
             language={viewMode === "source" ? "java" : "bytecode"}
-            original={pair.from}
-            modified={pair.to}
+            original={sides.from}
+            modified={sides.to}
             options={{ readOnly: true, renderSideBySide: true, minimap: { enabled: false }, automaticLayout: true, fontSize: 13 }}
           />
         )}
@@ -252,23 +323,26 @@ export function CompareView({ versions, initialTo, namespace, onNamespace }: Pro
     </div>
   );
 
+  const symbolKeys = SUMMARY_ROWS.find((row) => row.type === symbolType)!.keys;
   const symbolsTab = diff ? (
-    <div className="compare-symbols">
-      {(["added", "removed", "renamed"] as const).map((kind) => (
-        <div key={kind} className="symbol-col">
-          <h3>{kind}</h3>
-          <ul>
-            {diff.changes[kind].slice(0, 500).map((c, i) => (
-              <li key={i} className={`sym sym-${c.type}`}>
-                <span className={`badge badge-${c.type}`}>{c.type}</span>{" "}
-                {kind === "renamed" ? `${c.oldName} → ${c.newName}` : c.name}
-              </li>
-            ))}
-            {diff.changes[kind].length === 0 && <li className="hint">none</li>}
-          </ul>
-        </div>
-      ))}
-    </div>
+    <Spin spinning={symbolsLoading} classNames={{ root: "compare-spin" }}>
+      <Segmented
+        size="small"
+        value={symbolType}
+        onChange={(val) => setSymbolType(val as SymbolType)}
+        options={SUMMARY_ROWS.map((row) => ({ label: row.label, value: row.type }))}
+      />
+      <div className="compare-symbols">
+        {SYMBOL_COLUMNS.map(({ title, kind }, i) => (
+          <SymbolColumn
+            key={`${kind}|${diff.from}|${diff.to}|${symbolType}`}
+            title={title}
+            items={diff.changes[kind]}
+            total={diff.summary[symbolKeys[i]]}
+          />
+        ))}
+      </div>
+    </Spin>
   ) : (
     <p className="hint">Pick two different versions.</p>
   );
@@ -302,8 +376,8 @@ export function CompareView({ versions, initialTo, namespace, onNamespace }: Pro
           value={namespace}
           onChange={(val) => pick(onNamespace)(val as SourceNamespace)}
           options={[
-            { label: "Yarn", value: "yarn" },
-            { label: "Mojmap", value: "mojmap" },
+            { label: "Yarn", value: "yarn", disabled: !both.hasYarn },
+            { label: "Mojmap", value: "mojmap", disabled: !both.hasMojmap },
           ]}
         />
         {from && to && from !== to && (
@@ -322,6 +396,7 @@ export function CompareView({ versions, initialTo, namespace, onNamespace }: Pro
                 {row.label}: <b className="added">+{diff.summary[row.keys[0]]}</b>{" "}
                 <b className="removed">−{diff.summary[row.keys[1]]}</b>{" "}
                 <b className="renamed">~{diff.summary[row.keys[2]]}</b>
+                {diff.summary[row.keys[3]] > 0 && ` access ${diff.summary[row.keys[3]]}`}
               </span>
             ))}
           </div>

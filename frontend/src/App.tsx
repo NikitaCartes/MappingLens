@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { App as AntApp, ConfigProvider, Segmented, Splitter, Tabs, theme } from "antd";
 import { fetchVersions, search } from "./api";
-import { messageOf } from "./util";
+import { availableNamespace, messageOf } from "./util";
 import type {
   SearchNamespace,
   SearchResponse,
   SearchResultEntry,
-  SearchType,
+  SearchTarget,
   SourceNamespace,
   VersionInfo,
 } from "./types";
@@ -101,7 +101,7 @@ export default function App() {
   const [link] = useState(readLink);
   const [selectedVersion, setSelectedVersion] = useState<string | undefined>(link.get("version") ?? undefined);
   const [showSnapshots, setShowSnapshots] = useState(false);
-  // ponytail: mojmap default — new versions are mojmap-only (no recent yarn). Derive per-version if yarn-only versions matter.
+  // The preference. A version with names in the other namespace alone is shown in that one.
   const [sourceNamespace, setSourceNamespace] = useState(oneOf<SourceNamespace>(link.get("ns"), ["yarn", "mojmap"], "mojmap"));
   const [mode, setMode] = useState(oneOf<Mode>(link.get("mode"), ["search", "browse", "compare"], "search"));
   // The two explorers: the mappings of the game, and the resources of the game. They share nothing
@@ -113,7 +113,9 @@ export default function App() {
   const [searchNamespace, setSearchNamespace] = useState(
     oneOf<SearchNamespace>(link.get("in"), ["all", "yarn", "mojmap", "intermediary"], "all"),
   );
-  const [type, setType] = useState(oneOf<SearchType>(link.get("type"), ["all", "class", "method", "field"], "all"));
+  const [type, setType] = useState(
+    oneOf<SearchTarget>(link.get("type"), ["all", "class", "method", "field", "source"], "all"),
+  );
   const [query, setQuery] = useState(link.get("q") ?? "");
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | undefined>(undefined);
@@ -143,7 +145,8 @@ export default function App() {
   // Search on query/filter change.
   useEffect(() => {
     const q = debouncedQuery.trim();
-    if (!q || !selectedVersion) {
+    // The source search asks for itself, see SourceResults.
+    if (!q || !selectedVersion || type === "source") {
       setResponse(undefined);
       setSearchError(undefined);
       setSearchLoading(false);
@@ -192,18 +195,23 @@ export default function App() {
     }
   }, [tabs]);
 
+  const namespaceOf = useCallback(
+    (version: string | undefined) => availableNamespace(versions?.find((v) => v.id === version), sourceNamespace),
+    [versions, sourceNamespace],
+  );
+
   const openClass = useCallback(
     (req: OpenClassRequest) => {
       const version = req.version ?? selectedVersion;
       if (!version) return;
-      const next = { ...req, version, namespace: req.namespace ?? sourceNamespace };
+      const next = { ...req, version, namespace: req.namespace ?? namespaceOf(version) };
       setTabs((prev) => {
         const { tabs, key } = withClass(prev, next);
         setActiveKey(key);
         return tabs;
       });
     },
-    [selectedVersion, sourceNamespace],
+    [selectedVersion, namespaceOf],
   );
 
   const openView = useCallback((req: OpenViewRequest) => {
@@ -333,12 +341,13 @@ export default function App() {
                     onVersion={setSelectedVersion}
                     showSnapshots={showSnapshots}
                     onShowSnapshots={setShowSnapshots}
-                    sourceNamespace={sourceNamespace}
+                    sourceNamespace={namespaceOf(selectedVersion)}
                     onSourceNamespace={setSourceNamespace}
                     mode={mode}
                     onMode={setMode}
                     query={query}
                     onQuery={setQuery}
+                    settledQuery={debouncedQuery}
                     searchNamespace={searchNamespace}
                     onSearchNamespace={setSearchNamespace}
                     type={type}

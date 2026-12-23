@@ -2,9 +2,6 @@ package xyz.nikitacartes.mappinglens.data
 
 import xyz.nikitacartes.mappinglens.RealDataTestConfig
 import xyz.nikitacartes.mappinglens.ingestion.CorrespondenceResolver
-import xyz.nikitacartes.mappinglens.ingestion.UnifiedClassEntry
-import xyz.nikitacartes.mappinglens.ingestion.UnifiedMemberEntry
-import xyz.nikitacartes.mappinglens.version.VersionCatalog
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -166,17 +163,24 @@ class GitCraftStoreTest {
     }
 
     @Test
-    fun `protocol version comes from the version json inside the jar`(@TempDir tmp: Path) {
-        val versionDir = Files.createDirectories(tmp.resolve("artifact-store/mc-versions/1.21"))
-        ZipOutputStream(Files.newOutputStream(versionDir.resolve("merged-1.21-id_abc.jar"))).use { zip ->
-            zip.putNextEntry(ZipEntry("version.json"))
-            zip.write("""{"id":"1.21","protocol_version":767}""".toByteArray())
-            zip.closeEntry()
+    fun `the numbers of a version come from the version json inside the jar`(@TempDir tmp: Path) {
+        fun game(version: String, json: String) {
+            val versionDir = Files.createDirectories(tmp.resolve("artifact-store/mc-versions/$version"))
+            ZipOutputStream(Files.newOutputStream(versionDir.resolve("merged-$version-id_abc.jar"))).use { zip ->
+                zip.putNextEntry(ZipEntry("version.json"))
+                zip.write(json.toByteArray())
+                zip.closeEntry()
+            }
         }
+        game("1.14", """{"protocol_version":477,"world_version":1952,"pack_version":4}""")
+        game("1.21", """{"protocol_version":767,"world_version":3953,"java_version":21,"pack_version":{"resource":34,"data":48}}""")
+        game("26.2", """{"pack_version":{"resource_major":88,"resource_minor":0,"data_major":101,"data_minor":1}}""")
 
         val s = GitCraftStore(tmp.resolve("artifact-store"), tmp.resolve("no-intermediary"))
-        assertEquals(767, s.protocolVersion("1.21"))
-        assertNull(s.protocolVersion("1.20.6"), "a version with no jar has no protocol version")
+        assertEquals(GitCraftStore.GameInfo(477, 1952, "4", "4", null), s.gameInfo("1.14"))
+        assertEquals(GitCraftStore.GameInfo(767, 3953, "34", "48", 21), s.gameInfo("1.21"))
+        assertEquals(GitCraftStore.GameInfo(null, null, "88.0", "101.1", null), s.gameInfo("26.2"))
+        assertNull(s.gameInfo("1.20.6"), "a version with no jar has no numbers")
     }
 
     @Test
@@ -197,55 +201,5 @@ class GitCraftStoreTest {
         )
         assertFalse(s.resolve("18w43b").hasMojmap)
         assertNull(s.parseUnified("18w43b").single().mojmapName)
-    }
-}
-
-/**
- * The union that fills in the members an unobfuscated release's mappings leave out. Intermediary
- * names an override only where it is first declared, so without this every override of such a
- * version reaches the index as if the subclass did not declare it.
- */
-class DeclaredMemberUnionTest {
-
-    private val store = GitCraftStore(
-        artifactStore = Path.of("."),
-        intermediaryMappingsDir = Path.of("."),
-        catalog = VersionCatalog(emptyMap()),
-    )
-
-    private fun member(name: String, desc: String, intermediary: String? = null) = UnifiedMemberEntry(
-        obfName = name, obfDesc = desc,
-        intermediaryName = intermediary, intermediaryDesc = null,
-        yarnName = null, mojmapName = name,
-    )
-
-    private fun cls(name: String, methods: List<UnifiedMemberEntry>) = UnifiedClassEntry(
-        obfName = name, intermediaryName = null, yarnName = null, mojmapName = name,
-        methods = methods, fields = emptyList(), presence = CorrespondenceResolver.PRESENCE_BOTH,
-    )
-
-    @Test
-    fun `adds the members only the jar declares and keeps the mapped ones intact`() {
-        val mapped = listOf(cls("A", listOf(member("tick", "()V", intermediary = "method_1"))))
-        val declared = listOf(
-            cls("A", listOf(member("tick", "()V"), member("render", "()V"), member("tick", "(I)V"))),
-        )
-
-        val merged = store.withDeclaredMembers(mapped, declared).single()
-
-        assertEquals(listOf("tick", "render", "tick"), merged.methods.map { it.mojmapName })
-        // The mapped row keeps its intermediary name; the two the jar alone knows carry none, and
-        // an overload is told apart by its descriptor rather than swallowed by the same name.
-        assertEquals("method_1", merged.methods[0].intermediaryName)
-        assertEquals(listOf("()V", "()V", "(I)V"), merged.methods.map { it.obfDesc })
-        assertNull(merged.methods[1].intermediaryName)
-        // `official` is the Mojang name here, so an addition has to answer the obf-keyed joins too.
-        assertEquals("render", merged.methods[1].obfName)
-    }
-
-    @Test
-    fun `leaves a class the jar does not carry alone`() {
-        val mapped = listOf(cls("Gone", listOf(member("tick", "()V"))))
-        assertEquals(mapped, store.withDeclaredMembers(mapped, emptyList()))
     }
 }

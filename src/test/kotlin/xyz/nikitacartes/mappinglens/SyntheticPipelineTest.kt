@@ -2,9 +2,13 @@ package xyz.nikitacartes.mappinglens
 
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
@@ -19,18 +23,22 @@ import org.junit.jupiter.api.io.CleanupMode
 import org.junit.jupiter.api.io.TempDir
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.NEW
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.OLD
+import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.PLAIN
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.SNAPSHOT
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.SPINS
 import xyz.nikitacartes.mappinglens.db.DatabaseFactory
 import xyz.nikitacartes.mappinglens.db.DeclarationIndexStore
 import xyz.nikitacartes.mappinglens.db.JarStamps
 import xyz.nikitacartes.mappinglens.db.ReferenceIndexStore
+import xyz.nikitacartes.mappinglens.db.SearchIndex
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.ingestion.ResourceIndexer
+import xyz.nikitacartes.mappinglens.service.VersionService
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.exists
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** The indexer and the server end to end, over the invented store of [SyntheticStore]. */
@@ -65,8 +73,12 @@ class SyntheticPipelineTest {
     private suspend fun ApplicationTestBuilder.api(path: String, vararg params: Pair<String, Any>): HttpResponse =
         client.get("/api/v1/$path") { url { params.forEach { (k, v) -> parameters.append(k, v.toString()) } } }
 
+    private suspend fun ApplicationTestBuilder.send(path: String, body: String): HttpResponse =
+        client.post("/api/v1/$path") { contentType(ContentType.Application.Json); setBody(body) }
+
     private suspend fun HttpResponse.json(): JsonObject = Json.parseToJsonElement(bodyAsText()).jsonObject
     private fun JsonObject.text(key: String) = getValue(key).jsonPrimitive.content
+    private fun JsonObject.items(key: String) = getValue(key).jsonArray.map { it.jsonObject }
     private suspend fun HttpResponse.names(namespace: String = "mojmap") =
         json().getValue("results").jsonArray.map { it.jsonObject.text(namespace) }
 
@@ -74,7 +86,10 @@ class SyntheticPipelineTest {
     fun `health reads the index`() = served {
         val health = client.get("/health")
         assertEquals(HttpStatusCode.OK, health.status)
-        assertEquals(listOf("ok", "3", NEW), health.json().let { listOf(it.text("status"), it.text("versions"), it.text("latestRelease")) })
+        assertEquals(listOf("ok", "4", NEW), health.json().let { listOf(it.text("status"), it.text("versions"), it.text("latestRelease")) })
+        val version = health.json().text("version")
+        assertTrue(version.first().isDigit(), "the build writes the version into the spec: $version")
+        assertEquals(version, client.get("/openapi.json").json().getValue("info").jsonObject.text("version"))
     }
 
     @Test
@@ -97,6 +112,129 @@ class SyntheticPipelineTest {
     }
 
     @Test
+    fun `a nested class is found by the name that Java source gives it`() = served {
+        val pose = "net/minecraft/world/entity/Entity\$Pose"
+        assertEquals(listOf(pose), api("search", "q" to "Entity.Pose", "version" to NEW, "type" to "class").names())
+        assertEquals(pose, api("search", "q" to "Entity.pose", "version" to NEW, "type" to "all").names().first())
+    }
+
+    @Test
+    fun `an override has the names of the declaration, and the declaration answers for them`() = served {
+        val tick = api("compare/$NEW/net/minecraft/world/entity/LivingEntity", "from" to "mojmap", "to" to "yarn")
+            .json().items("members").single { it.text("mojmap") == "tick" }
+        assertEquals(listOf("method_1", "tick", "public"), listOf("intermediary", "yarn", "access").map { tick.text(it) })
+
+        val entity = "net/minecraft/world/entity/Entity#tick"
+        assertEquals(listOf(entity), api("search", "q" to "method_1", "version" to NEW, "exact" to true).names())
+        val translated = api("translate", "name" to "method_1", "from" to "intermediary", "to" to "mojmap", "version" to NEW)
+        assertEquals(entity, translated.json().getValue("output").jsonObject.text("name"))
+    }
+
+    @Test
+    fun `a diff lists the declarations with other modifiers`() = served {
+        val entity = "net/minecraft/world/entity/Entity"
+        for (scope in listOf(arrayOf(), arrayOf("class" to entity), arrayOf("class" to entity.replace('/', '.')))) {
+            val diff = api("diff", "from" to OLD, "to" to NEW, "changeType" to "access", *scope).json()
+            val change = diff.getValue("changes").jsonObject.items("accessChanged").single()
+            assertEquals(
+                listOf(entity, "hurt", "public", "public final"),
+                listOf("owner", "name", "oldAccess", "newAccess").map { change.text(it) },
+            )
+            assertEquals("1", diff.getValue("summary").jsonObject.text("methodsAccessChanged"))
+        }
+    }
+
+    @Test
+    fun `the obfuscated and the plain build of one version have the same declarations`() = served {
+        val changes = api("diff", "from" to NEW, "to" to PLAIN).json().getValue("changes").jsonObject
+        assertEquals(emptyList(), listOf("removed", "renamed", "accessChanged").flatMap { changes.items(it) })
+        val compiled = setOf("<init>", "<clinit>", "values", "valueOf", "\$values", "\$VALUES")
+        assertEquals(compiled, changes.items("added").mapTo(HashSet()) { it.text("name") }, "the mapping file does not list these")
+    }
+
+    @Test
+    fun `a name with dots answers like the internal name`() = served {
+        val (slashes, dots) = "net/minecraft/world/entity/Entity" to "net.minecraft.world.entity.Entity"
+        suspend fun same(ask: suspend (String) -> HttpResponse) {
+            val expected = ask(slashes)
+            assertEquals(HttpStatusCode.OK, expected.status)
+            // Each answer repeats the query as the caller wrote it, and nothing else can differ.
+            assertEquals(expected.bodyAsText().replace(slashes, dots), ask(dots).bodyAsText().replace(slashes, dots))
+        }
+        same { send("exists/$NEW", """{"namespace":"mojmap","members":["$it:hurt:(I)Z","$it:hurt","$it"]}""") }
+        same { api("references/$NEW", "q" to "$it:hurt:(I)Z") }
+        same { api("diff/references", "from" to OLD, "to" to NEW, "q" to "$it:hurt:(I)Z") }
+        same { api("compare/$NEW/$it", "from" to "mojmap") }
+        same { api("translate", "name" to it, "from" to "mojmap", "to" to "yarn", "version" to NEW) }
+        same { api("translate", "name" to "$it#hurt", "from" to "mojmap", "to" to "yarn", "version" to NEW) }
+        same { api("translate/class/$it", "from" to "mojmap", "to" to "yarn", "version" to NEW) }
+        same { api("bodyhash", "q" to "$it:tick", "from" to OLD, "to" to NEW) }
+        same { api("diff", "from" to OLD, "to" to NEW, "package" to it.dropLast("/Entity".length)) }
+        same {
+            val target = """{"id":"t","owner":"$it","method":"<init>","at":{"value":"INVOKE","target":"$it:tick:()V"}}"""
+            send("validate?from=$OLD&to=$NEW", """{"namespace":"mojmap","targets":[$target]}""")
+        }
+        assertEquals(HttpStatusCode.OK, api("compare/$NEW/$dots.Pose", "from" to "mojmap").status, "a nested class")
+    }
+
+    @Test
+    fun `a version without a jar does not hide the rest of the range`() = served {
+        val body = """{"namespace":"mojmap","members":["net/minecraft/world/entity/Mob"]}"""
+        val range = Json.parseToJsonElement(send("exists/$OLD?to=$SNAPSHOT", body).bodyAsText()).jsonArray.map { it.jsonObject }
+        assertEquals(listOf(OLD, NEW, SNAPSHOT), range.map { it.text("version") })
+        assertEquals(listOf("false", "true"), range.take(2).map { it.items("results").single().text("exists") })
+        assertEquals("no-jar", range.last().text("reason"))
+        assertEquals(HttpStatusCode.NotFound, send("exists/$SNAPSHOT?to=$SNAPSHOT", body).status)
+    }
+
+    @Test
+    fun `a version reports the numbers of its game`() = served {
+        val info = api("versions/$NEW").json()
+        assertEquals(
+            listOf("763", "3465", "15", "15", "17"),
+            listOf("protocolVersion", "dataVersion", "resourcePackVersion", "dataPackVersion", "javaVersion").map { info.text(it) },
+        )
+    }
+
+    @Test
+    fun `the source search names the files, the versions and the lines`() = served {
+        val everywhere = api("search/source", "q" to "This.tickCount +=").json()
+        val hit = everywhere.items("results").single()
+        assertEquals(
+            listOf("net/minecraft/world/entity/Entity", OLD, NEW, "2", "1"),
+            listOf("class", "firstVersion", "lastVersion", "versions", "matches").map { hit.text(it) },
+        )
+        assertEquals("this.tickCount += 2;", hit.items("lines").single().text("text"), "the line of the newest version")
+        assertEquals("11", hit.items("lines").single().text("line"))
+
+        suspend fun files(q: String, vararg params: Pair<String, Any>) =
+            api("search/source", "q" to q, *params).json().items("results").map { it.text("class").substringAfterLast('/') }
+        assertEquals(listOf("Entity"), files("tickCount += 1", "version" to OLD))
+        assertEquals(emptyList(), files("tickCount += 1", "version" to NEW))
+        assertEquals(listOf("MobEntity"), files("void wander", "namespace" to "yarn"))
+        assertEquals(listOf("Mob"), files("void wand"), "the last word can be the start of a longer one")
+        assertEquals(emptyList(), files("void wand("), "a closed word cannot")
+
+        val page = api("search/source", "q" to "package", "version" to NEW, "limit" to 1, "offset" to 1).json()
+        assertEquals(listOf("4", "1"), listOf(page.text("totalFiles"), page.items("results").size.toString()))
+        assertEquals(HttpStatusCode.BadRequest, api("search/source", "q" to "()").status)
+        assertEquals(HttpStatusCode.NotFound, api("search/source", "q" to "package", "version" to "9.9").status)
+        assertEquals(HttpStatusCode.UnprocessableEntity, api("search/source", "q" to "a", "version" to SNAPSHOT, "namespace" to "yarn").status)
+    }
+
+    @Test
+    fun `a jar that lands while the server runs is found`() {
+        val sources = store.config.sources.copy(artifactStore = tmp.resolve("late").toString())
+        assertNull(sources.remappedJar("1.0", "mojmap"))
+        val dir = Files.createDirectories(tmp.resolve("late/remapped-mc/1.0"))
+        val first = Files.createFile(dir.resolve("merged-remapped-map_mojmap-build1.jar"))
+        assertEquals(first, sources.remappedJar("1.0", "mojmap"))
+        Files.delete(first)
+        val second = Files.createFile(dir.resolve("merged-remapped-map_mojmap-build2.jar"))
+        assertEquals(second, sources.remappedJar("1.0", "mojmap"))
+    }
+
+    @Test
     fun `pages neither repeat nor drop a method when lambdas are hidden`() = served {
         val pages = (0..SPINS / 5).map { page ->
             api("search", "q" to "spin", "version" to SNAPSHOT, "type" to "method", "limit" to 5, "offset" to page * 5)
@@ -114,6 +252,8 @@ class SyntheticPipelineTest {
         val search = api("search", "q" to "Entity", "version" to "9.9")
         assertEquals(HttpStatusCode.NotFound, search.status)
         assertEquals("version_not_found", search.json().text("error"))
+        assertEquals(HttpStatusCode.OK, api("resources/search", "q" to "Oak", "version" to NEW).status)
+        assertEquals(HttpStatusCode.NotFound, api("resources/search", "q" to "Oak", "version" to "9.9").status)
     }
 
     @Test
@@ -185,6 +325,8 @@ class SyntheticPipelineTest {
                 ps.executeQuery().use { it.next() }
             }
         }
+        fun indexed(name: String) = VersionService(DatabaseFactory.openReadOnly(path)).listClasses(NEW)!!
+            .classes.any { it.yarn == "net/minecraft/entity/$name" }
         fun callers() = ReferenceIndexStore.openWritable(path).use { conn ->
             conn.createStatement().use { st ->
                 st.executeQuery("SELECT COUNT(*) FROM refs WHERE version = '$NEW' AND ns = 'yarn'").use { it.next(); it.getInt(1) }
@@ -202,6 +344,7 @@ class SyntheticPipelineTest {
         own.rebuildYarn(NEW, 2, "MobEntity" to "RoamingEntity")
         ingest(own)
         assertTrue(declared("RoamingEntity") && !declared("MobEntity"), "a pair without a stamp is compared with its jar")
+        assertTrue(indexed("RoamingEntity") && !indexed("MobEntity"), "the names are read again without -force")
 
         own.rebuildYarn(NEW, 3, "MobEntity" to "WalkerEntity")
         ingest(own, references = "releases", declarations = "releases")
@@ -210,6 +353,29 @@ class SyntheticPipelineTest {
         val stamps = ReferenceIndexStore.openWritable(path).use { JarStamps.read(it, JarStamps.REFERENCES) }
         assertTrue(stamps.getValue(NEW to "yarn")!!.contains("build3"))
         assertTrue(stamps.values.none { it == null })
+    }
+
+    @Test
+    fun `a rebuilt search table lists an override as the first one did`() {
+        val own = SyntheticStore(tmp.resolve("backfill")).create()
+        val path = own.config.databasePath
+        ingest(own, references = "none", declarations = "none")
+        val tables = (1..4).map { "search_v$it" }
+        fun hits() = SearchIndex.openReadOnly(path).use { conn ->
+            tables.map { table ->
+                conn.createStatement().use { st ->
+                    st.executeQuery("SELECT COUNT(*) FROM $table WHERE $table MATCH 'intermediary_name:method_1'")
+                        .use { it.next(); it.getInt(1) }
+                }
+            }
+        }
+        val first = hits()
+        SearchIndex.openWritable(path).use { c ->
+            c.createStatement().use { st -> tables.forEach { st.execute("DROP TABLE $it") } }
+            c.commit()
+        }
+        ingest(own, references = "none", declarations = "none")
+        assertEquals(first, hits())
     }
 
     @Test

@@ -62,29 +62,23 @@ class BytecodeService(private val config: AppConfig, private val db: Database) {
 
     fun source(versionId: String, className: String, namespace: String): SourceResponse? {
         val mappingType = if (namespace == "mojmap") "mojmap" else "yarn"
-        val rootDir = if (mappingType == "yarn") config.sources.yarnRepo else config.sources.mojmapRepo
-        val rootPath = Paths.get(rootDir)
         val sourceClassName = resolveSourceClassName(versionId, className, namespace, mappingType) ?: className
         // Nested classes (Outer$Inner) live in the top-level class's .java file, so strip the
         // "$Inner" suffix to find the file. Try {root}/{version}/{file} first, then {root}/{file}.
         val rel = "${sourceClassName.substringBefore('$')}.java"
-        readSourceFromArtifactStore(versionId, mappingType, rel)?.let { source ->
-            return SourceResponse(versionId, sourceClassName, mappingType, source, rel)
-        }
+        val source = sourceText(versionId, mappingType, rel) ?: return null
+        return SourceResponse(versionId, sourceClassName, mappingType, source, rel)
+    }
 
+    /** The text of one source file, out of the decompiled jar or else out of the source repository. */
+    fun sourceText(versionId: String, mappingType: String, relativePath: String): String? {
+        readSourceFromArtifactStore(versionId, mappingType, relativePath)?.let { return it }
+        val rootPath = Paths.get(if (mappingType == "yarn") config.sources.yarnRepo else config.sources.mojmapRepo)
         if (!rootPath.exists()) return null
         val gitSource = GitSourceRepository(rootPath)
-        if (gitSource.isGitWorkTree()) {
-            val source = gitSource.read(versionId, rel) ?: return null
-            return SourceResponse(versionId, sourceClassName, mappingType, source, rel)
-        }
-
-        val sourceRoot = GitSourceRepository.filesystemSourceRoot(rootPath) ?: return null
-        val match = sourceRoot.resolve(rel)
-        if (!Files.isRegularFile(match)) return null
-        val source = Files.readString(match)
-        val pathRel = sourceRoot.relativize(match).toString().replace('\\', '/')
-        return SourceResponse(versionId, sourceClassName, mappingType, source, pathRel)
+        if (gitSource.isGitWorkTree()) return gitSource.read(versionId, relativePath)
+        val file = GitSourceRepository.filesystemSourceRoot(rootPath)?.resolve(relativePath) ?: return null
+        return if (Files.isRegularFile(file)) Files.readString(file) else null
     }
 
     /**

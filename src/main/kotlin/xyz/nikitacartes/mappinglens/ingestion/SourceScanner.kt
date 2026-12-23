@@ -9,6 +9,7 @@ data class SourceFileInfo(
     val relativePath: String,
     val contentHash: String,
     val classFqn: String?,
+    val text: String,
 )
 
 /**
@@ -26,12 +27,7 @@ class SourceScanner(private val repoRoot: Path) {
         return Files.walk(target).use { stream ->
             stream.filter { Files.isRegularFile(it) && it.extension == "java" }
                 .map { p ->
-                    val rel = target.relativize(p).toString().replace('\\', '/')
-                    SourceFileInfo(
-                        relativePath = rel,
-                        contentHash = Hashing.sha256(p),
-                        classFqn = rel.removeSuffix(".java"),
-                    )
+                    sourceFile(target.relativize(p).toString().replace('\\', '/'), Files.readAllBytes(p))
                 }
                 .toList()
         }
@@ -43,16 +39,16 @@ class SourceScanner(private val repoRoot: Path) {
             return ZipFile(sourceJar.toFile()).use { zip ->
                 zip.entries().asSequence()
                     .filter { !it.isDirectory && it.name.endsWith(".java") }
-                    .map { entry ->
-                        val hash = zip.getInputStream(entry).use { Hashing.sha256(it) }
-                        SourceFileInfo(
-                            relativePath = entry.name,
-                            contentHash = hash,
-                            classFqn = entry.name.removeSuffix(".java"),
-                        )
-                    }
+                    .map { entry -> sourceFile(entry.name, zip.getInputStream(entry).use { it.readBytes() }) }
                     .toList()
             }
         }
+
+        internal fun sourceFile(relativePath: String, content: ByteArray) = SourceFileInfo(
+            relativePath = relativePath,
+            contentHash = Hashing.sha256(content.inputStream()),
+            classFqn = relativePath.removeSuffix(".java"),
+            text = content.decodeToString(),
+        )
     }
 }

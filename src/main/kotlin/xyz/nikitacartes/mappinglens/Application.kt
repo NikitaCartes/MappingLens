@@ -30,6 +30,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.yaml.snakeyaml.Yaml
@@ -120,6 +122,7 @@ private fun runServe(args: Array<String>, log: Logger) {
     if (startup.templateCreated) {
         log.info("Created configuration template at {}", startup.configPath)
     }
+    DatabaseFactory.addMissingColumns(startup.appConfig.databasePath)
     log.info("Starting MappingLens (stateless) on {}:{} using {}", startup.host, startup.port, startup.configPath)
     embeddedServer(Netty, host = startup.host, port = startup.port) {
         module(startup.appConfig)
@@ -196,6 +199,7 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
     val diffService = DiffService(database, appConfig)
     val translationService = TranslationService(database, versionService)
     val bytecodeService = BytecodeService(appConfig, database)
+    val sourceSearchService = SourceSearchService(appConfig, bytecodeService)
     val compareService = CompareService(database, versionService)
     val hierarchyService = HierarchyService(appConfig)
     val referenceService = ReferenceService(appConfig)
@@ -211,6 +215,7 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
         rateLimit {
             versionRoutes(versionService)
             searchRoutes(searchService, versionService, appConfig)
+            sourceSearchRoutes(sourceSearchService, versionService)
             diffRoutes(diffService, versionService)
             translationRoutes(translationService)
             bytecodeRoutes(bytecodeService)
@@ -231,7 +236,7 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
         get("/health") {
             val health = runCatching {
                 SearchIndex.openReadOnly(appConfig.databasePath).close()
-                versionService.health()
+                versionService.health(programVersion)
             }
             health.fold(
                 { call.respond(it) },
@@ -276,6 +281,11 @@ private val openApiJsonCache: String by lazy {
 }
 
 private fun openApiJson(): String = openApiJsonCache
+
+/** The build writes the version into the spec, so the spec and /health cannot differ. */
+private val programVersion: String by lazy {
+    Json.parseToJsonElement(openApiJson()).jsonObject.getValue("info").jsonObject.getValue("version").jsonPrimitive.content
+}
 
 private fun yamlToJsonElement(node: Any?): JsonElement = when (node) {
     null -> JsonNull

@@ -67,6 +67,19 @@ internal suspend fun ApplicationCall.versionsKnown(service: VersionService, vara
     return false
 }
 
-/** Accept dot-separated FQNs (`net.minecraft.Foo`) alongside slash-separated internal names. */
-internal fun normalizeClassName(name: String): String =
-    if ('/' in name) name else name.replace('.', '/')
+/**
+ * The internal name of a class written the way Java source writes it, such as
+ * `net.minecraft.core.BlockPos.MutableBlockPos`. A package segment starts with a lowercase letter, so
+ * a segment after a class segment is a nested class. An internal name comes back as it is.
+ */
+internal fun normalizeClassName(name: String): String {
+    if ('.' !in name) return name
+    val segments = name.replace('.', '/').split('/')
+    val outer = segments.indexOfFirst { it.firstOrNull()?.isUpperCase() == true || it.startsWith("class_") }
+    if (outer < 0) return segments.joinToString("/")
+    return (segments.take(outer) + segments.drop(outer).joinToString("$")).joinToString("/")
+}
+
+/** [normalizeClassName] for the owner of an `owner:name:descriptor` key. The rest stays as it is. */
+internal fun normalizeKey(key: String): String =
+    normalizeClassName(key.substringBefore(':')) + key.substring(key.substringBefore(':').length)
