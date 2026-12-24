@@ -42,8 +42,7 @@ class SourceSearchService(private val config: AppConfig, private val sources: By
                     val held = holders[path].orEmpty()
                         .mapNotNull { rowId -> versions[rowId]?.takeIf { !it.isVariant || rowId == requested } }
                         .sortedBy { it.order }
-                    // ponytail: a text that only a variant or no version holds is counted in the
-                    // total and left out here. Filter the first query when that ever matters.
+                    // An `index` run can replace the rows of a version between the two queries.
                     if (held.isEmpty()) null else hit(path, namespace, version ?: held.last().id, held, pattern)
                 },
             )
@@ -80,19 +79,30 @@ class SourceSearchService(private val config: AppConfig, private val sources: By
      * Every path with a matching text, best match first. `CROSS JOIN` keeps the order of the tables:
      * without it SQLite starts from the paths and asks the word index about each of them, which took
      * more than a minute.
+     *
+     * Without a version, a path counts when a version that is not a variant holds one of its matching
+     * texts. The `+` is the one of [versionsHolding].
      */
     private fun Connection.matchingPaths(namespace: String, match: String, versionRowId: Int?): List<String> {
         val inVersion = if (versionRowId == null) "" else """
             CROSS JOIN main_index.source_files s ON s.version_id = $versionRowId AND s.mapping_type = '$namespace'
                 AND s.relative_path = t.path AND s.content_hash = t.hash"""
+        val held = if (versionRowId != null) "" else """
+            HAVING EXISTS (
+              SELECT 1 FROM main_index.source_files s
+              CROSS JOIN ${namespace}_texts h ON h.path = s.relative_path AND h.hash = s.content_hash
+              WHERE s.relative_path = t.path AND s.mapping_type = '$namespace'
+                AND s.version_id NOT IN (SELECT id FROM main_index.versions WHERE variant_of IS NOT NULL)
+                AND +h.id IN (SELECT rowid FROM ${namespace}_words WHERE ${namespace}_words MATCH ?)
+            )"""
         val out = ArrayList<String>()
         rows(
             """
             SELECT t.path, MIN(w.rank) AS best
             FROM ${namespace}_words w CROSS JOIN ${namespace}_texts t ON t.id = w.rowid $inVersion
-            WHERE ${namespace}_words MATCH ? GROUP BY t.path ORDER BY best, t.path
+            WHERE ${namespace}_words MATCH ? GROUP BY t.path $held ORDER BY best, t.path
             """,
-            match,
+            *(if (versionRowId != null) arrayOf(match) else arrayOf(match, match)),
         ) { out += it.getString(1) }
         return out
     }

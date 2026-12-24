@@ -84,8 +84,9 @@ anchors and `fabric.mod.json` constraints are out of scope.
   between the words do not matter: `level.getBlockState(pos` works as copied from the code.
 - The last word can be the start of a longer word. Close the word with another character to stop that:
   `nextInt(` does not find `nextIntBetween`.
-- Without `version` the search covers every version. `firstVersion` and `lastVersion` name the oldest
-  and the newest version whose copy of the file matches, and `versions` counts them.
+- Without `version` the search covers every version that is not a variant. `firstVersion` and
+  `lastVersion` name the oldest and the newest version whose copy of the file matches, and `versions`
+  counts them.
 - `matches` and `lines` describe the source of `version`, or of `lastVersion` without one. `lines` holds
   the first five lines that match.
 - `limit` is 1-100, default 20. `totalFiles` counts every file that matches, not only the page.
@@ -304,7 +305,8 @@ anchors and `fabric.mod.json` constraints are out of scope.
   decompiled `.java` to `{startLine, startColumn, endLine, endColumn, type, className, name,
   descriptor, declaration}` (Monaco 1-based range, `endColumn` exclusive).
 - Use it to map a cursor position to an exact symbol. Identifiers the symbol solver cannot resolve
-  are omitted, and a partial file still returns its resolvable tokens.
+  are omitted, and a partial file still returns its resolvable tokens. Members that an anonymous class
+  declares are omitted too.
 
 ## Inheritance
 

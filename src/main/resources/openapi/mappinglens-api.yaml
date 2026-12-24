@@ -163,8 +163,9 @@ paths:
         Finds the files that hold the words of `q` in this order. Case and the characters between the
         words do not matter, so `level.getBlockState(pos` and `level getblockstate pos` find the same
         files. The last word can be the start of a longer word, unless the query closes the word with
-        another character, as in `nextInt(`. Without `version` the search covers every version, and
-        each result names the oldest and the newest version whose copy of the file matches.
+        another character, as in `nextInt(`. Without `version` the search covers every version that is
+        not a variant, and each result names the oldest and the newest version whose copy of the file
+        matches.
       parameters:
         - in: query
           name: q
@@ -734,7 +735,8 @@ paths:
         Returns the decompiled source plus a token for every class/method/field identifier resolved
         to its owner/name/descriptor (via a symbol solver over the version's named jar). Ranges are
         Monaco-style 1-based; `endColumn` is exclusive. Identifiers the solver cannot resolve are
-        omitted. Cached per (version, class, namespace) for the server's lifetime.
+        omitted, and so are the members that an anonymous class declares. Cached per (version, class,
+        namespace) for the server's lifetime.
       parameters:
         - $ref: "#/components/parameters/VersionPath"
         - in: path

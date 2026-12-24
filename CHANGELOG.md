@@ -3,6 +3,19 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [13.10]
+
+The index is the same, so no reindex is needed.
+
+### Fixed
+- `/tokens` does not lose identifiers after a garbage collection. Before, a call of an overloaded
+  method with an enum or an interface among its parameters could stay without a token, and the cache
+  kept that answer.
+- `/tokens` has no token for a member that an anonymous class declares. Before, `className` held a made-up
+  name with a random part, such as `ServerPlayer$Anonymous-0c338ec9-096b-4033-9f26-10e3defe0219`.
+- `totalFiles` of `/search/source` without `version` leaves out the files that only an `_unobfuscated`
+  variant holds. The results never listed those files, so a page could be shorter than `limit`.
+
 ## [13.9]
 
 The index format is the same, so no reindex is needed. The first `index` run replaces four indexes of

@@ -5,6 +5,7 @@ import xyz.nikitacartes.mappinglens.model.SourceToken
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class TokenServiceTest {
@@ -22,6 +23,9 @@ class TokenServiceTest {
                 items.size();
             }
             <T> T id(T x) { return x; }
+            Runnable task = new Runnable() {
+                public void run() { items.clear(); }
+            };
         }
     """.trimIndent()
 
@@ -59,6 +63,24 @@ class TokenServiceTest {
     fun `class tokens carry internal owner names`() {
         assertNotNull(find("class", null, "java/lang/String"), "String type should be a class token")
         assertNotNull(find("class", null, "java/util/List"), "List type should be a class token")
+    }
+
+    @Test
+    fun `a member of an anonymous class has no token, and the code inside has`() {
+        assertTrue(tokens.none { '-' in it.className }, "JavaParser makes up a random name for the class")
+        assertNotNull(find("class", null, "java/lang/Runnable"))
+        assertNotNull(find("method", "clear", "java/util/List"))
+    }
+
+    /** Two declarations of one enum are not equal, and JavaParser then found no overload that takes the enum. */
+    @Test
+    fun `a garbage collection does not change the declaration of a type`() {
+        val solver = TokenService.solverOf(emptyList())
+        // A new string each time, because the cache of JavaParser holds its keys by weak references.
+        fun timeUnit() = solver.solveType(StringBuilder("java.util.concurrent.TimeUnit").toString())
+        val before = timeUnit()
+        System.gc()
+        assertSame(before, timeUnit())
     }
 
     @Test

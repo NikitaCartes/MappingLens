@@ -317,9 +317,9 @@ order. Case and the characters between the words do not matter. The last word ca
 longer word, unless another character closes it, as in `nextInt(`.
 
 Each result is one file: `path`, `class`, `matches`, and the first five matching `lines`. Without
-`version` the search covers every version. `firstVersion` and `lastVersion` name the oldest and the
-newest version whose copy of the file matches, and `versions` counts them. The lines then come from
-`lastVersion`. `totalFiles` counts every file that matches.
+`version` the search covers every version that is not a variant. `firstVersion` and `lastVersion` name
+the oldest and the newest version whose copy of the file matches, and `versions` counts them. The
+lines then come from `lastVersion`. `totalFiles` counts every file that matches.
 
 ### Translate
 

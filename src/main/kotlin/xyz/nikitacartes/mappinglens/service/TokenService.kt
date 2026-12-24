@@ -37,7 +37,9 @@ import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.lruCache
 import xyz.nikitacartes.mappinglens.model.SourceToken
 import xyz.nikitacartes.mappinglens.model.TokensResponse
+import java.nio.file.Path
 import java.util.Optional
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -96,8 +98,7 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
         // The JDK, the Minecraft classes, and the dependencies of Minecraft (Guava, Brigadier,
         // DataFixerUpper, fastutil and so on), so that a name of a library type resolves as well.
         // One zip handle for each jar stays open as long as the solver.
-        val pool = JarClassPool(listOf(jar) + config.sources.libraryJars(versionId))
-        return Optional.of(CombinedTypeSolver(ReflectionTypeSolver(), JarSolver(pool)))
+        return Optional.of(solverOf(listOf(jar) + config.sources.libraryJars(versionId)))
     }
 
     /**
@@ -107,6 +108,22 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
      */
     private class Statements(nodes: List<Statement>) : NodeList<Statement>(nodes) {
         override fun indexOf(element: Statement): Int = indexOfFirst { it === element }
+    }
+
+    /**
+     * Returns the same declaration for a type each time. [CombinedTypeSolver] keeps the declarations in
+     * a `WeakHashMap`, so a garbage collection drops them, and the next search makes new ones. Two
+     * declarations of one enum or interface are not equal, and JavaParser then finds no overload that
+     * takes the type.
+     */
+    private class Remembered(private val solver: TypeSolver) : TypeSolver by solver {
+        private val solved = ConcurrentHashMap<String, SymbolReference<ResolvedReferenceTypeDeclaration>>()
+
+        override fun tryToSolveType(name: String): SymbolReference<ResolvedReferenceTypeDeclaration> {
+            solved[name]?.let { return it }
+            val found = solver.tryToSolveType(name)
+            return if (found.isSolved) solved.putIfAbsent(name, found) ?: found else found
+        }
     }
 
     /** Resolves a type by its name in Java source out of [pool]. */
@@ -123,6 +140,10 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
 
     companion object {
         private const val CLASSES_PER_RELEASE = 200
+
+        /** Resolves the types of the JDK and of [jars]. */
+        internal fun solverOf(jars: List<Path>): TypeSolver =
+            CombinedTypeSolver(Remembered(ReflectionTypeSolver()), Remembered(JarSolver(JarClassPool(jars))))
 
         /** Resolve all tokens in [source] using [solver]. Pure — testable with any TypeSolver. */
         fun tokensFor(source: String, solver: TypeSolver): List<SourceToken> {
@@ -241,9 +262,14 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
             return intArrayOf(r.end.line, r.end.column + 1 - name.identifier.length, r.end.line, r.end.column + 1)
         }
 
-        /** Qualified name (dots) + package name -> JVM internal name (slashes for packages, `$` for nesting). */
+        /**
+         * Qualified name (dots) + package name -> JVM internal name (slashes for packages, `$` for nesting).
+         * JavaParser names an anonymous class `Anonymous-<random UUID>`. No class has that name, so the
+         * identifier is skipped like one that does not resolve.
+         */
         private fun internalOf(decl: ResolvedTypeDeclaration): String {
             val qn = decl.qualifiedName
+            check('-' !in qn) { "Anonymous class: $qn" }
             val pkg = runCatching { decl.packageName }.getOrDefault("")
             if (pkg.isEmpty()) return qn.replace('.', '$')
             val rest = qn.removePrefix("$pkg.")
