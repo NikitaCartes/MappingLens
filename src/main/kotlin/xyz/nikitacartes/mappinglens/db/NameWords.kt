@@ -62,33 +62,44 @@ internal class NameWords(private val index: MappingIndex) {
                 else if (alphabet.getOrNull(first) == word) first..first else IntRange.EMPTY
             }
         }
+        private val size = ranges.size
+        private val lowest = IntArray(size) { ranges[it].first }
+        private val highest = IntArray(size) { ranges[it].last }
 
         /** How often each word of the phrase stands in each string. */
-        private val counts = ranges.map { range ->
+        private val counts = Array(size) { word ->
             ByteArray(index.strings.size).also { count ->
-                if (!range.isEmpty()) for (at in holders[range.first] until holders[range.last + 1]) count[strings[at]]++
+                if (!ranges[word].isEmpty()) for (at in holders[lowest[word]] until holders[highest[word] + 1]) count[strings[at]]++
             }
         }
 
         private fun placeOf(word: String): Int = alphabet.binarySearch(word).let { if (it < 0) -it - 1 else it }
 
         /** How often the phrase stands in the words of [owner] followed by those of [name]. */
-        fun count(owner: Int, name: Int): Int = when {
-            counts.isEmpty() -> 0
-            counts.size == 1 -> counts[0][owner] + counts[0][name]
-            counts.any { it[owner] + it[name] == 0 } -> 0
-            else -> {
-                val split = length(owner)
-                fun word(at: Int) = if (at < split) words[starts[owner] + at] else words[starts[name] + at - split]
-                (0..split + length(name) - ranges.size).count { first -> ranges.indices.all { word(first + it) in ranges[it] } }
+        fun count(owner: Int, name: Int): Int {
+            if (size == 0) return 0
+            if (size == 1) return counts[0][owner] + counts[0][name]
+            for (count in counts) if (count[owner] + count[name] == 0) return 0
+            val split = length(owner)
+            var found = 0
+            for (first in 0..split + length(name) - size) {
+                if (standsAt { if (first + it < split) words[starts[owner] + first + it] else words[starts[name] + first + it - split] }) found++
             }
+            return found
         }
 
         /** How often the phrase stands in the last [length] words of [name]. */
         fun countTail(name: Int, length: Int): Int {
-            if (ranges.isEmpty() || counts.any { it[name].toInt() == 0 }) return 0
-            return (starts[name + 1] - length..starts[name + 1] - ranges.size)
-                .count { first -> ranges.indices.all { words[first + it] in ranges[it] } }
+            if (size == 0) return 0
+            for (count in counts) if (count[name].toInt() == 0) return 0
+            var found = 0
+            for (first in starts[name + 1] - length..starts[name + 1] - size) if (standsAt { words[first + it] }) found++
+            return found
+        }
+
+        private inline fun standsAt(word: (Int) -> Int): Boolean {
+            for (at in 0 until size) if (word(at) < lowest[at] || word(at) > highest[at]) return false
+            return true
         }
     }
 
@@ -110,11 +121,11 @@ internal class NameWords(private val index: MappingIndex) {
         val rowsWith = IntArray(wanted.size)
         val counts = IntArray(wanted.size)
         var rows = 0
-        fun add(position: Int, member: Int?, rowKind: Int, length: Int) {
+        fun add(position: Int, member: Int, rowKind: Int, length: Int) {
             rows++
             var all = true
             for (at in counts.indices) if (counts[at] > 0) rowsWith[at]++ else all = false
-            if (all && (kind == null || kind == rowKind)) found += Found(position, member, rowKind, length, counts.copyOf())
+            if (all && (kind == null || kind == rowKind)) found += Found(position, member.takeIf { it >= 0 }, rowKind, length, counts.copyOf())
         }
 
         forEachRow(names) { position, member, rowKind, yarnOwner, mojmapOwner, intermediaryOwner, yarn, mojmap, intermediary, obfuscated, simple, tail, length ->
@@ -150,12 +161,12 @@ internal class NameWords(private val index: MappingIndex) {
 
     /**
      * Calls [row] for every class and then for its members, with the numbers of the names. The owners
-     * are 0 for a class, and `tail` is how many of the last words of `simple` count, or -1 for all.
+     * are 0 for a class, its member is -1, and `tail` is how many of the last words of `simple` count, or -1 for all.
      */
     private inline fun forEachRow(
         names: VersionNames,
         row: (
-            position: Int, member: Int?, kind: Int, yarnOwner: Int, mojmapOwner: Int, intermediaryOwner: Int,
+            position: Int, member: Int, kind: Int, yarnOwner: Int, mojmapOwner: Int, intermediaryOwner: Int,
             yarn: Int, mojmap: Int, intermediary: Int, obfuscated: Int, simple: Int, tail: Int, length: Int,
         ) -> Unit,
     ) {
@@ -170,7 +181,7 @@ internal class NameWords(private val index: MappingIndex) {
             val tail = simpleLength(full)
             val official = list.official[position]
             row(
-                position, null, 0, 0, 0, 0, yarnOwner, mojmapOwner, intermediaryOwner, official, full, tail,
+                position, -1, 0, 0, 0, 0, yarnOwner, mojmapOwner, intermediaryOwner, official, full, tail,
                 length(yarnOwner) + length(mojmapOwner) + length(intermediaryOwner) + length(official) + tail,
             )
 

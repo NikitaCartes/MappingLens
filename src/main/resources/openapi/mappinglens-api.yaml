@@ -733,8 +733,8 @@ paths:
       summary: Resolved identifier tokens for a decompiled class
       description: >
         Returns the decompiled source plus a token for every class/method/field identifier resolved
-        to its owner/name/descriptor (via a symbol solver over the version's named jar). Ranges are
-        Monaco-style 1-based; `endColumn` is exclusive. Identifiers the solver cannot resolve are
+        to its owner/name/descriptor (with the Java compiler, over the version's named jar and its libraries). Ranges are
+        Monaco-style 1-based; `endColumn` is exclusive. Identifiers the compiler cannot resolve are
         omitted, and so are the members that an anonymous class declares. Cached per (version, class,
         namespace) for the server's lifetime.
       parameters:

@@ -1,11 +1,9 @@
 package xyz.nikitacartes.mappinglens.service
 
-import com.github.javaparser.symbolsolver.resolution.typesolvers.ReflectionTypeSolver
 import xyz.nikitacartes.mappinglens.model.SourceToken
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class TokenServiceTest {
@@ -29,9 +27,9 @@ class TokenServiceTest {
         }
     """.trimIndent()
 
-    // Resolved against the JDK only (Foo itself is resolved from the same compilation unit).
+    // Resolved against the JDK alone (Foo itself is resolved from the same compilation unit).
     private val tokens: List<SourceToken> =
-        TokenService.tokensFor(source, ReflectionTypeSolver())
+        TokenService.tokensFor("p/Foo", source, emptyList())
 
     private fun find(type: String, name: String?, className: String): SourceToken? =
         tokens.firstOrNull { it.type == type && it.name == name && it.className == className }
@@ -72,16 +70,56 @@ class TokenServiceTest {
         assertNotNull(find("method", "clear", "java/util/List"))
     }
 
-    /** Two declarations of one enum are not equal, and JavaParser then found no overload that takes the enum. */
     @Test
-    fun `a garbage collection does not change the declaration of a type`() {
-        val solver = TokenService.solverOf(emptyList())
-        // A new string each time, because the cache of JavaParser holds its keys by weak references.
-        fun timeUnit() = solver.solveType(StringBuilder("java.util.concurrent.TimeUnit").toString())
-        val before = timeUnit()
-        System.gc()
-        assertSame(before, timeUnit())
+    fun `a name in a lambda, a switch or a record header has a token`() {
+        val found = tokensOf(
+            """
+            record Foo(java.util.List<String> items, Thread.State state) {
+                int size() {
+                    items.forEach(it -> it.trim());
+                    return switch (state) { case NEW -> 1; default -> 2; };
+                }
+            }
+            """
+        )
+        assertTrue(found.any { it.name == "trim" && it.descriptor == "()Ljava/lang/String;" })
+        assertTrue(found.any { it.name == "NEW" && it.className == "java/lang/Thread\$State" && it.type == "field" })
+        assertEquals(listOf(1 to 35), found.filter { it.name == "items" && it.declaration }.map { it.startLine to it.startColumn })
     }
+
+    @Test
+    fun `a name that the compiler adds has no token`() {
+        val found = tokensOf(
+            """
+            @Deprecated @SuppressWarnings("all")
+            enum Foo { ONE(1) { int twice() { return 2; } }; Foo(int i) {} abstract int twice(); }
+            """
+        )
+        assertTrue(found.none { it.name == "value" }, "the annotation does not spell `value`")
+        assertEquals(1, found.count { it.type == "class" && it.className == "Foo" }, "the constant does not spell its type")
+        assertEquals(listOf(2 to 12), found.filter { it.name == "ONE" }.map { it.startLine to it.startColumn })
+    }
+
+    @Test
+    fun `an error in the source costs the tokens of that place alone`() {
+        val found = tokensOf(
+            """
+            import a.Missing;
+            import java.util.List;
+            class Foo {
+                @Missing int a = nowhere.call(1);
+                void broken() { int = ; }
+                int size(List<String> items) { return items.size(); }
+            }
+            """
+        )
+        assertTrue(found.any { it.name == "size" && it.className == "java/util/List" })
+        // A class that no jar has is known by the import.
+        assertEquals(2, found.count { it.type == "class" && it.className == "a/Missing" })
+        assertTrue(found.none { it.name == "call" })
+    }
+
+    private fun tokensOf(source: String) = TokenService.tokensFor("Foo", source.trimIndent(), emptyList())
 
     @Test
     fun `tokens carry a 1-based range`() {

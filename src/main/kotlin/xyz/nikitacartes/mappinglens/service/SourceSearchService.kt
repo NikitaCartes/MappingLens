@@ -47,12 +47,12 @@ class SourceSearchService(private val file: IndexFile, private val sources: Byte
             .sortedWith(compareBy({ it.rank }, { it.path }))
         return SourceSearchResponse(
             query, namespace, version, paths.size,
-            paths.drop(offset).take(limit).map { match ->
+            paths.drop(offset).take(limit).parallelStream().map { match ->
                 val held = index.versions.filter { row ->
                     (row.variantOf == null || row == requested) && match.texts.any { it.holders.holds(row.id) }
                 }
                 hit(match.path, namespace, version ?: held.last().versionId, held, pattern)
-            },
+            }.toList(),
         )
     }
 
@@ -78,7 +78,7 @@ class SourceSearchService(private val file: IndexFile, private val sources: Byte
     private fun hit(path: String, namespace: String, readFrom: String, held: List<VersionRow>, pattern: Regex): SourceSearchHit {
         val text = sources.sourceText(readFrom, namespace, path).orEmpty()
         val starts = pattern.findAll(text).map { it.range.first }.toList()
-        val lines = starts.map { start -> text.substring(0, start).count { it == '\n' } }.distinct().take(MAX_LINES)
+        val lines = starts.asSequence().map { start -> (0 until start).count { text[it] == '\n' } }.distinct().take(MAX_LINES).toList()
         val textLines = if (lines.isEmpty()) emptyList() else text.lines()
         return SourceSearchHit(
             path = path,

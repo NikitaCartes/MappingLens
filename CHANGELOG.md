@@ -3,6 +3,27 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [14.1]
+
+The index is the same as in 14.0, so no reindex is needed.
+
+### Changed
+- `/tokens` resolves the names with the compiler of the JDK instead of JavaParser. The largest classes
+  answer about 10 times as fast: the slowest of the test took 0.07 seconds instead of 0.65. The answer has
+  tokens for names in lambdas, `switch` labels and record headers, which were missing before.
+- The descriptor of a token follows the compiler as well. `BlockState.setValue` takes a `Comparable`, where
+  the old answer had an `Object`.
+- `/diff/patch` of a package answers up to 4 times as fast, and many of them run at the same time. Before,
+  the whole server compared one pair of very different files at a time. The patch of a file with more
+  than 256 changed lines can pair other equal lines than before. The number of changed lines is the same.
+- `/diff` answers about twice as fast, because it skips the classes that two versions have in common.
+- A mixed load of 32 clients on a desktop computer got 900 answers a second instead of 600.
+- `cache.class-jars` (`CACHE_CLASS_JARS`) replaces `cache.symbol-solvers` (`CACHE_SYMBOL_SOLVERS`).
+- The server needs a JDK. A JRE has no compiler. The container image has a JDK.
+
+### Fixed
+- `ignoreWhitespace` of `/diff/patch` had no effect on two files with little in common.
+
 ## [14.0]
 
 The index has a new format in one new file, `mappinglens-index.db`. The first `index` run builds the file

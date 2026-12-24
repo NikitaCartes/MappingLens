@@ -33,7 +33,7 @@ class GitSourceRepository(private val repoRoot: Path) {
     }
 
     fun read(versionId: String, relativePath: String): String? {
-        if (isOption(versionId) || !isGitWorkTree()) return null
+        if (isOption(versionId)) return null
         val normalizedPath = normalizeRelativePath(relativePath)
         val bytes = runGitBytes("show", "$versionId:$SOURCE_TREE/$normalizedPath") ?: return null
         return bytes.toString(StandardCharsets.UTF_8)
@@ -48,7 +48,7 @@ class GitSourceRepository(private val repoRoot: Path) {
      * `summary` lines and no ref lookup is needed.
      */
     fun blame(versionId: String, relativePath: String): List<String>? {
-        if (isOption(versionId) || !isGitWorkTree()) return null
+        if (isOption(versionId)) return null
         val path = normalizeRelativePath(relativePath)
         // Tags replace spaces with underscores, as VersionMeta.gitTagYarn does; a ref cannot hold a space.
         val tag = versionId.replace(' ', '_')

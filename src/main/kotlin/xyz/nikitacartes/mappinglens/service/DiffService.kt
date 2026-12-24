@@ -1,9 +1,9 @@
 package xyz.nikitacartes.mappinglens.service
 
-import com.github.javaparser.JavaParser
-import com.github.javaparser.ParserConfiguration
-import com.github.javaparser.ast.body.CallableDeclaration
-import com.github.javaparser.ast.body.TypeDeclaration
+import com.sun.source.tree.ClassTree
+import com.sun.source.tree.MethodTree
+import com.sun.source.util.TreePathScanner
+import com.sun.source.util.Trees
 import org.objectweb.asm.Opcodes
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.db.ClassContents
@@ -18,6 +18,7 @@ import xyz.nikitacartes.mappinglens.model.*
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.BitSet
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipFile
 import kotlin.io.path.exists
 
@@ -393,13 +394,18 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         return runCatching { Files.readString(file) }.getOrNull()
     }
 
-    /** Holds an opened decompiled-source ZipFile for the lifetime of a single diff/patch call. */
+    /**
+     * Holds the decompiled-source jar open for the lifetime of a single diff/patch call. Each thread has a
+     * [ZipFile] of its own, because a ZipFile serves one thread at a time. They share the list of entries.
+     */
     private class SourceJarReader(config: AppConfig?, versionId: String, mappingType: String) : AutoCloseable {
-        private val zip: ZipFile? = config?.sources?.decompiledSourceJar(versionId, mappingType)
-            ?.let { runCatching { ZipFile(it.toFile()) }.getOrNull() }
+        private val jar = config?.sources?.decompiledSourceJar(versionId, mappingType)
+        private val zips = ConcurrentHashMap<Thread, ZipFile>()
 
         fun read(relativePath: String): String? {
-            val zip = zip ?: return null
+            val zip = zips[Thread.currentThread()]
+                ?: jar?.let { runCatching { ZipFile(it.toFile()) }.getOrNull() }?.also { zips[Thread.currentThread()] = it }
+                ?: return null
             val entry = zip.getEntry(relativePath) ?: return null
             return runCatching {
                 zip.getInputStream(entry).bufferedReader().use { it.readText() }
@@ -407,7 +413,7 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         }
 
         override fun close() {
-            zip?.runCatching { close() }
+            zips.values.forEach { it.runCatching { close() } }
         }
     }
 
@@ -425,19 +431,9 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         } else {
             pairedFunctionSlices(oldSource, newSource, functionName)
         }
-        // Primary engine is Myers O(ND): it yields the minimal (optimal) edit script in memory
-        // proportional to the *edit distance*, so a big class with a handful of real changes stays
-        // a handful of hunks. The old prefix/suffix + LCS path (buildLineDiff) allocates an O(n·m)
-        // matrix and, once past MAX_LCS_CELLS, dumps the whole file as one -/+ block (a 4k-line
-        // class → a 240 KB "everything changed" patch). It survives only as the fallback for
-        // pathologically dissimilar files where Myers' distance blows the memory budget.
         // `ignoreWhitespace` is just a normalizing equality; the algorithm is otherwise identical.
         val norm: (String) -> String = if (ignoreWhitespace) ::normalizeWhitespace else { s -> s }
-        val diffs = slices.map { (old, new) ->
-            myersLineDiff(old.lines, new.lines, old.startLine, new.startLine, norm)
-                // One at a time: the matrix takes up to 160 MB, and [diffPatch] diffs many files at once.
-                ?: synchronized(this) { buildLineDiff(old.lines, new.lines, old.startLine, new.startLine) }
-        }
+        val diffs = slices.map { (old, new) -> lineDiff(old, new, norm) }
         return formatFilePatch(path, changeType, diffs, contextLines.coerceIn(0, 20))
     }
 
@@ -450,39 +446,44 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
 
     /** Test seam: the raw diff engine ("±text" per line), exercising Myers-primary + fallback without a DB. */
     internal fun diffLinesForTest(old: List<String>, new: List<String>, ignoreWhitespace: Boolean): List<String> {
-        val norm: (String) -> String = if (ignoreWhitespace) ::normalizeWhitespace else { s -> s }
-        val lines = myersLineDiff(old, new, 1, 1, norm) ?: buildLineDiff(old, new, 1, 1)
+        val lines = lineDiff(SourceSlice(old, 1), SourceSlice(new, 1), if (ignoreWhitespace) ::normalizeWhitespace else { s -> s })
         return lines.map { (if (it.kind == DiffLineKind.OLD) "-" else if (it.kind == DiffLineKind.NEW) "+" else " ") + it.text }
     }
 
     /**
-     * Myers O(ND) diff (Eugene Myers, 1986) producing the same [DiffLine] stream the patch formatter
-     * consumes. Lines are compared through [norm] so callers can ignore whitespace. Returns null when
-     * the edit distance would exceed the memory budget (two genuinely dissimilar files, e.g. a full
-     * reformat) so the caller can fall back to the LCS path. SAME lines carry the new-side text so
-     * context reads coherently against the `+++ b/` file.
+     * The lines of [old] and [new] in the order of a patch, compared through [norm] so callers can
+     * ignore whitespace. SAME lines carry the new-side text so context reads coherently against the
+     * `+++ b/` file.
+     *
+     * Primary engine is Myers O(ND): its time and memory follow the *edit distance*, so a big class with
+     * a handful of real changes is cheap. [lcsLineDiff] takes the files with more than [MAX_EDITS]
+     * changed lines. Both leave the most lines possible unchanged.
+     */
+    private fun lineDiff(old: SourceSlice, new: SourceSlice, norm: (String) -> String): List<DiffLine> {
+        // Equal lines have equal numbers, so the engines compare numbers and not text.
+        val numbers = HashMap<String, Int>()
+        fun number(lines: List<String>) = IntArray(lines.size) { numbers.getOrPut(norm(lines[it])) { numbers.size } }
+        val a = number(old.lines)
+        val b = number(new.lines)
+        return myersLineDiff(old, new, a, b) ?: lcsLineDiff(old, new, a, b)
+    }
+
+    /**
+     * Myers O(ND) diff (Eugene Myers, 1986) over the numbers [a] and [b] of the lines. Returns null when
+     * the edit distance is more than [MAX_EDITS].
      *
      * The trace keeps the part of V that a round of the edit distance can read, which is `2·d+1` ints
-     * for round `d` and at most `D · (2·(n+m)+1)` ints in all. [maxD] is derived from [MYERS_TRACE_BUDGET_INTS] to bound that at ~64 MB regardless of
-     * file size — for a typical class this permits hundreds of scattered changes before falling back.
+     * for round `d`.
      */
-    private fun myersLineDiff(
-        old: List<String>,
-        new: List<String>,
-        oldStartLine: Int,
-        newStartLine: Int,
-        norm: (String) -> String,
-    ): List<DiffLine>? {
-        val a = old.map(norm)
-        val b = new.map(norm)
+    private fun myersLineDiff(old: SourceSlice, new: SourceSlice, a: IntArray, b: IntArray): List<DiffLine>? {
         val n = a.size
         val m = b.size
         val max = n + m
         if (max == 0) return emptyList()
         val offset = max
-        val maxD = minOf(max, (MYERS_TRACE_BUDGET_INTS / (2L * max + 1)).toInt())
+        val maxD = minOf(max, MAX_EDITS)
         val v = IntArray(2 * max + 1)
-        val trace = ArrayList<IntArray>(minOf(max, maxD) + 1)
+        val trace = ArrayList<IntArray>(maxD + 1)
         var dFinal = -1
         for (d in 0..maxD) {
             trace += v.copyOfRange(offset - d, offset + d + 1)
@@ -511,19 +512,19 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
             val prevX = vPrev[d + prevK]
             val prevY = prevX - prevK
             while (x > prevX && y > prevY) {
-                edits.addFirst(DiffLine(DiffLineKind.SAME, new[y - 1], oldStartLine + x - 1, newStartLine + y - 1))
+                edits.addFirst(DiffLine(DiffLineKind.SAME, new.lines[y - 1], old.startLine + x - 1, new.startLine + y - 1))
                 x--; y--
             }
             if (x == prevX) {
-                edits.addFirst(DiffLine(DiffLineKind.NEW, new[y - 1], null, newStartLine + y - 1))
+                edits.addFirst(DiffLine(DiffLineKind.NEW, new.lines[y - 1], null, new.startLine + y - 1))
                 y--
             } else {
-                edits.addFirst(DiffLine(DiffLineKind.OLD, old[x - 1], oldStartLine + x - 1, null))
+                edits.addFirst(DiffLine(DiffLineKind.OLD, old.lines[x - 1], old.startLine + x - 1, null))
                 x--
             }
         }
         while (x > 0 && y > 0) {
-            edits.addFirst(DiffLine(DiffLineKind.SAME, new[y - 1], oldStartLine + x - 1, newStartLine + y - 1))
+            edits.addFirst(DiffLine(DiffLineKind.SAME, new.lines[y - 1], old.startLine + x - 1, new.startLine + y - 1))
             x--; y--
         }
         return edits.toList()
@@ -566,115 +567,100 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
     private fun functionSlices(source: String, functionName: String): Map<String, SourceSlice> {
         // A parse costs milliseconds per file, so a file that does not hold the name is not parsed.
         if (functionName !in source) return emptyMap()
-        val unit = JavaParser(PARSER_CONFIG).parse(source).result.orElse(null) ?: return emptyMap()
         val lines = splitSourceLines(source)
+        val slices = LinkedHashMap<String, SourceSlice>()
         val seen = HashMap<String, Int>()
-        return unit.findAll(CallableDeclaration::class.java)
-            .filter { it.nameAsString == functionName && it.range.isPresent }
-            .associate { declaration ->
-                val owner = declaration.findAncestor(TypeDeclaration::class.java).map { it.nameAsString }.orElse("")
-                val signature = "$owner#${declaration.signature.asString()}"
-                // Two anonymous classes of one owner can declare the same signature.
-                val occurrence = seen.merge(signature, 1, Int::plus)
-                val range = declaration.range.get()
-                "$signature#$occurrence" to SourceSlice(lines.subList(range.begin.line - 1, range.end.line), range.begin.line)
-            }
-    }
-
-    private fun buildLineDiff(oldLines: List<String>, newLines: List<String>, oldStartLine: Int, newStartLine: Int): List<DiffLine> {
-        var prefix = 0
-        val commonLimit = minOf(oldLines.size, newLines.size)
-        while (prefix < commonLimit && oldLines[prefix] == newLines[prefix]) prefix++
-
-        var suffix = 0
-        while (
-            suffix < oldLines.size - prefix &&
-            suffix < newLines.size - prefix &&
-            oldLines[oldLines.lastIndex - suffix] == newLines[newLines.lastIndex - suffix]
-        ) {
-            suffix++
-        }
-
-        val result = mutableListOf<DiffLine>()
-        for (idx in 0 until prefix) {
-            result += DiffLine(DiffLineKind.SAME, oldLines[idx], oldStartLine + idx, newStartLine + idx)
-        }
-
-        val oldMiddleEnd = oldLines.size - suffix
-        val newMiddleEnd = newLines.size - suffix
-        result += buildMiddleLineDiff(
-            oldMiddle = oldLines.subList(prefix, oldMiddleEnd),
-            newMiddle = newLines.subList(prefix, newMiddleEnd),
-            oldStartLine = oldStartLine + prefix,
-            newStartLine = newStartLine + prefix,
-        )
-
-        for (idx in oldMiddleEnd until oldLines.size) {
-            val newIdx = newMiddleEnd + (idx - oldMiddleEnd)
-            result += DiffLine(DiffLineKind.SAME, oldLines[idx], oldStartLine + idx, newStartLine + newIdx)
-        }
-        return result
-    }
-
-    private fun buildMiddleLineDiff(
-        oldMiddle: List<String>,
-        newMiddle: List<String>,
-        oldStartLine: Int,
-        newStartLine: Int,
-    ): List<DiffLine> {
-        if (oldMiddle.isEmpty()) {
-            return newMiddle.mapIndexed { idx, line -> DiffLine(DiffLineKind.NEW, line, null, newStartLine + idx) }
-        }
-        if (newMiddle.isEmpty()) {
-            return oldMiddle.mapIndexed { idx, line -> DiffLine(DiffLineKind.OLD, line, oldStartLine + idx, null) }
-        }
-
-        val cellCount = oldMiddle.size.toLong() * newMiddle.size.toLong()
-        if (cellCount > MAX_LCS_CELLS) {
-            return oldMiddle.mapIndexed { idx, line -> DiffLine(DiffLineKind.OLD, line, oldStartLine + idx, null) } +
-                newMiddle.mapIndexed { idx, line -> DiffLine(DiffLineKind.NEW, line, null, newStartLine + idx) }
-        }
-
-        val dp = Array(oldMiddle.size + 1) { IntArray(newMiddle.size + 1) }
-        for (i in oldMiddle.lastIndex downTo 0) {
-            for (j in newMiddle.lastIndex downTo 0) {
-                dp[i][j] = if (oldMiddle[i] == newMiddle[j]) {
-                    dp[i + 1][j + 1] + 1
-                } else {
-                    maxOf(dp[i + 1][j], dp[i][j + 1])
+        JavaCompiler.read("Source", source, emptyList()) { task, unit ->
+            val positions = Trees.instance(task).sourcePositions
+            object : TreePathScanner<Unit, Unit>() {
+                override fun visitMethod(node: MethodTree, p: Unit) {
+                    val owner = generateSequence(currentPath) { it.parentPath }
+                        .firstNotNullOfOrNull { path -> (path.leaf as? ClassTree)?.simpleName?.toString()?.ifEmpty { null } }.orEmpty()
+                    val name = node.name.toString()
+                    if ((if (name == "<init>") owner else name) == functionName) {
+                        val signature = "$owner#$functionName(${node.parameters.joinToString { it.type.toString() }})"
+                        // Two anonymous classes of one owner can declare the same signature.
+                        val occurrence = seen.merge(signature, 1, Int::plus)
+                        val start = unit.lineMap.getLineNumber(positions.getStartPosition(unit, node)).toInt()
+                        val end = unit.lineMap.getLineNumber(positions.getEndPosition(unit, node)).toInt()
+                        slices["$signature#$occurrence"] = SourceSlice(lines.subList(start - 1, end), start)
+                    }
+                    super.visitMethod(node, p)
                 }
-            }
+            }.scan(unit, Unit)
         }
+        return slices
+    }
 
-        val result = mutableListOf<DiffLine>()
+    /**
+     * Longest common subsequence over the numbers [a] and [b] of the lines, for files without much in
+     * common. A row of the table takes one bit for each new line, and one addition of two words
+     * works out 64 cells (Hyyrö, 2004). Past [MAX_LCS_CELLS] the changed part is one -/+ block.
+     */
+    private fun lcsLineDiff(old: SourceSlice, new: SourceSlice, a: IntArray, b: IntArray): List<DiffLine> {
+        val shorter = minOf(a.size, b.size)
+        val prefix = (0 until shorter).firstOrNull { a[it] != b[it] } ?: shorter
+        val suffix = (0 until shorter - prefix).firstOrNull { a[a.lastIndex - it] != b[b.lastIndex - it] } ?: (shorter - prefix)
+        val oldEnd = a.size - suffix
+        val newEnd = b.size - suffix
+
+        val result = ArrayList<DiffLine>(a.size + b.size)
         var i = 0
         var j = 0
-        while (i < oldMiddle.size && j < newMiddle.size) {
-            when {
-                oldMiddle[i] == newMiddle[j] -> {
-                    result += DiffLine(DiffLineKind.SAME, oldMiddle[i], oldStartLine + i, newStartLine + j)
-                    i++
-                    j++
-                }
-                dp[i + 1][j] >= dp[i][j + 1] -> {
-                    result += DiffLine(DiffLineKind.OLD, oldMiddle[i], oldStartLine + i, null)
-                    i++
-                }
-                else -> {
-                    result += DiffLine(DiffLineKind.NEW, newMiddle[j], null, newStartLine + j)
-                    j++
-                }
+        fun same() { result += DiffLine(DiffLineKind.SAME, new.lines[j], old.startLine + i++, new.startLine + j++) }
+        fun removed() { result += DiffLine(DiffLineKind.OLD, old.lines[i], old.startLine + i++, null) }
+        fun added() { result += DiffLine(DiffLineKind.NEW, new.lines[j], null, new.startLine + j++) }
+
+        while (i < prefix) same()
+        if ((oldEnd - prefix).toLong() * (newEnd - prefix) <= MAX_LCS_CELLS) {
+            val table = LcsTable(a, b, prefix, oldEnd, newEnd)
+            while (i < oldEnd && j < newEnd) {
+                if (a[i] == b[j]) same() else if (table.length(i + 1, j) >= table.length(i, j + 1)) removed() else added()
             }
         }
-        while (i < oldMiddle.size) {
-            result += DiffLine(DiffLineKind.OLD, oldMiddle[i], oldStartLine + i, null)
-            i++
-        }
-        while (j < newMiddle.size) {
-            result += DiffLine(DiffLineKind.NEW, newMiddle[j], null, newStartLine + j)
-            j++
-        }
+        while (i < oldEnd) removed()
+        while (j < newEnd) added()
+        while (i < a.size) same()
         return result
+    }
+
+    /** The length of the longest common subsequence of the lines from any `i` to [aEnd] and from any `j` to [bEnd]. */
+    private class LcsTable(a: IntArray, b: IntArray, private val start: Int, aEnd: Int, private val bEnd: Int) {
+        // Bit `t` of row `i` stands for the line `bEnd - 1 - t` of b. A zero says that this line makes the
+        // subsequence one longer than the lines after it do.
+        private val rows = arrayOfNulls<LongArray>(aEnd - start + 1)
+
+        init {
+            val words = (bEnd - start + 63) / 64
+            val bits = (start until bEnd).groupBy({ b[it] }, { bEnd - 1 - it })
+            var row = LongArray(words) { -1L }
+            rows[aEnd - start] = row
+            for (i in aEnd - 1 downTo start) {
+                val equal = LongArray(words)
+                bits[a[i]]?.forEach { equal[it shr 6] = equal[it shr 6] or (1L shl it) }
+                var carry = 0L
+                // `equal` becomes the new row, word by word.
+                for (w in 0 until words) {
+                    val before = row[w]
+                    val hit = before and equal[w]
+                    val sum = before + hit
+                    val total = sum + carry
+                    carry = if (sum.toULong() < before.toULong() || total.toULong() < sum.toULong()) 1 else 0
+                    equal[w] = total or (before and hit.inv())
+                }
+                row = equal
+                rows[i - start] = row
+            }
+        }
+
+        fun length(i: Int, j: Int): Int {
+            val row = rows[i - start]!!
+            val size = bEnd - j
+            var ones = 0
+            for (w in 0 until (size shr 6)) ones += row[w].countOneBits()
+            if (size and 63 != 0) ones += (row[size shr 6] and ((1L shl size) - 1)).countOneBits()
+            return size - ones
+        }
     }
 
     /** One patch of [path]. Each entry of [diffs] is a run of consecutive lines, so no hunk spans two. */
@@ -802,6 +788,12 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
             } ?: stable
             return (name.toLong() shl 32) or (desc.toLong() and 0xffffffffL)
         }
+
+        /** Whether [identity] reads nothing of the class but its contents, which other versions can share. */
+        fun onlyContents(cls: ClassRow): Boolean = mojmapDescs == null && (0 until cls.memberCount).all {
+            (cls.column(it, ClassContents.INTERMEDIARY) != 0 && !byMojmap || cls.column(it, ClassContents.MOJMAP) != 0) &&
+                cls.column(it, ClassContents.STABLE_DESC) != 0
+        }
     }
 
     /** How the classes and the members of two versions are matched. */
@@ -814,7 +806,11 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
          * intermediary. Null when the two versions share neither, so that they cannot be compared.
          */
         val key: String?,
-    )
+    ) {
+        /** Whether each member of the two classes matches itself, without any change. Most classes of two close versions do. */
+        fun sameMembers(before: ClassRow, after: ClassRow): Boolean =
+            before.content == after.content && from.onlyContents(before) && to.onlyContents(after)
+    }
 
     private fun pairing(index: MappingIndex, from: String, to: String): Pairing? {
         val older = index.version(from) ?: return null
@@ -892,6 +888,37 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         return if (includeSynthetic) result else result.withoutSynthetic()
     }
 
+    /** The members of one class after another by [Side.identity], in arrays that all of them use. */
+    private class MembersByIdentity {
+        private var ids = LongArray(64)
+        private var next = IntArray(64)
+        private val first = IntArray(256)
+
+        fun fill(members: IntRange, identity: (Int) -> Long) {
+            if (members.last >= ids.size) {
+                ids = LongArray(members.last * 2)
+                next = IntArray(members.last * 2)
+            }
+            first.fill(-1)
+            for (at in members.reversed()) {
+                ids[at] = identity(at)
+                next[at] = first[slot(ids[at])]
+                first[slot(ids[at])] = at
+            }
+        }
+
+        /** Calls [found] for each member with [id], in the order of the class. */
+        inline fun forEach(id: Long, found: (Int) -> Unit) {
+            var at = first[slot(id)]
+            while (at >= 0) {
+                if (ids[at] == id) found(at)
+                at = next[at]
+            }
+        }
+
+        private fun slot(id: Long): Int = ((id xor (id ushr 32)) * 0x9E3779B97F4A7C15uL.toLong() ushr 56).toInt()
+    }
+
     /** What changed in one matched pair of members, of which [before] is the older one. */
     private class MemberChange(val before: MemberRow, val renamed: DiffEntryItem?, val accessChanged: DiffEntryItem?)
 
@@ -905,21 +932,26 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         val kind = if (methods) "method" else "field"
         val nameColumn = pairing.from.names.memberColumn(column)
         val changes = ArrayList<MemberChange>()
+        val byIdentity = MembersByIdentity()
         val matchedFrom = HashMap<Int, BitSet>()
         val matchedTo = HashMap<Int, BitSet>()
         for ((before, after) in scope.pairs) {
             val older = before.range(methods)
             val newer = after.range(methods)
             if (older.isEmpty() || newer.isEmpty()) continue
-            val newerIds = LongArray(newer.last + 1) { if (it in newer) pairing.to.identity(after, it) else 0 }
+            if (pairing.sameMembers(before, after)) {
+                matchedFrom[before.position] = BitSet().apply { set(older.first, older.last + 1) }
+                matchedTo[after.position] = BitSet().apply { set(newer.first, newer.last + 1) }
+                continue
+            }
+            byIdentity.fill(newer) { pairing.to.identity(after, it) }
             val foundOlder = matchedFrom.getOrPut(before.position, ::BitSet)
             val foundNewer = matchedTo.getOrPut(after.position, ::BitSet)
             for (at in older) {
                 val id = pairing.from.identity(before, at)
                 // A member without a descriptor matches nothing.
                 if (id.toInt() == 0) continue
-                for (other in newer) {
-                    if (newerIds[other] != id) continue
+                byIdentity.forEach(id) { other ->
                     foundOlder.set(at)
                     foundNewer.set(other)
                     val oldName = before.column(at, nameColumn)
@@ -927,7 +959,7 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
                     // A rename needs a name on both sides. Without that, a constructor reads as renamed
                     // on the pair of versions where yarn started to name it.
                     val isRenamed = oldName != 0 && newName != 0 && oldName != newName
-                    if (!isRenamed && before.column(at, ClassContents.FLAGS) == after.column(other, ClassContents.FLAGS)) continue
+                    if (!isRenamed && before.column(at, ClassContents.FLAGS) == after.column(other, ClassContents.FLAGS)) return@forEach
                     val old = MemberRow(before, at)
                     val new = MemberRow(after, other)
                     val item = DiffEntryItem(
@@ -981,19 +1013,11 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
     }
 
     private companion object {
-        // LCS fallback matrix cap. Only reached when Myers bails (a near-total reformat); raised from
-        // 4M so the fallback still produces a real diff for the largest MC classes (~5k×5k = 25M)
-        // before the last-resort whole-file -/+ dump. 40M ints ≈ 160 MB transient, GC'd per call.
-        const val MAX_LCS_CELLS = 40_000_000L
-        // Memory budget for the Myers trace (ints). ~64 MB caps how many edit rounds we keep before
-        // giving up and falling back — comfortably covers every realistic semantic diff.
-        const val MYERS_TRACE_BUDGET_INTS = 16_000_000L
+        // LCS fallback cap. A cell is one bit, so the table takes 50 MB at most, for two files of 20,000 lines.
+        const val MAX_LCS_CELLS = 400_000_000L
+        // The work of Myers grows with the square of the number of changed lines. The LCS table is faster
+        // beyond this point: 1 ms for two files of 5000 lines.
+        const val MAX_EDITS = 256
         val WS_RUN = Regex("\\s+")
-
-        // RAW accepts all the syntax the parser knows. The sources are decompiler output, so there is
-        // no language level to hold them to.
-        val PARSER_CONFIG: ParserConfiguration = ParserConfiguration()
-            .setLanguageLevel(ParserConfiguration.LanguageLevel.RAW)
-            .setAttributeComments(false)
     }
 }

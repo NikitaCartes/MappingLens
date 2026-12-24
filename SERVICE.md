@@ -44,7 +44,8 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
 
 ## Requirements
 
-- **JDK 21** (Gradle toolchain). Stack: Kotlin 2.2.20, Ktor 3.2.3, sqlite-jdbc.
+- **JDK 21** (Gradle toolchain). The server needs a JDK and not a JRE, because `tokens` uses the Java
+  compiler. Stack: Kotlin 2.2.20, Ktor 3.2.3, sqlite-jdbc.
 - **Node.js**, for the frontend.
 - **Data on disk:**
   - `index` reads `artifact-store` (with `mappings/`, `mc-versions/`, `decompiled/<version>/`,
@@ -90,7 +91,7 @@ overridable through an environment variable.
 | `mappinglens.cache.reference-indexes`                    | 2 per GB              | `CACHE_REFERENCE_INDEXES`               | Reverse-reference indexes held in memory, 34 to 61 MB each, only for versions the index misses                           |
 | `mappinglens.cache.declarations`                         | 1 per GB              | `CACHE_DECLARATIONS`                    | Declaration graphs held in memory, 10 to 19 MB each, only for versions the index misses |
 | `mappinglens.cache.name-maps`                            | 1 per GB              | `CACHE_NAME_MAPS`                       | Obfuscated-to-named maps held in memory, 17 to 32 MB per (version, namespace)        |
-| `mappinglens.cache.symbol-solvers`                       | 1 per GB              | `CACHE_SYMBOL_SOLVERS`                  | JavaParser symbol solvers. Bounds the entry count only, **not** the heap (see below) |
+| `mappinglens.cache.class-jars`                           | 250 per GB            | `CACHE_CLASS_JARS`                      | Class lists of the jars that `tokens` reads, 120 KB each on average                  |
 | `mappinglens.cache.tokens`                               | 125 per GB            | `CACHE_TOKENS`                          | Resolved token lists, one per (version, class, namespace), 40 KB to 970 KB each      |
 | `mappinglens.cache.paths`                                | `2000`                | `CACHE_PATHS`                           | Resolved jar paths and library jar lists, 19 KB per version                          |
 
@@ -99,11 +100,8 @@ counts the gigabytes of the heap (`-Xmx`), so a server with more memory keeps mo
 and `declarations` stay empty for every version that the index covers, so a complete index leaves both at
 zero.
 
-`symbol-solvers` is the exception. A solver starts at 12 MB and grows as it resolves classes, reaching
-57 MB after 240 of them with no plateau in that range. Evicting a solver returns none of that:
-JavaParser holds every solver in `JavaParserFacade.instances`, a static `WeakHashMap` whose value
-holds its own key, so no entry of that map is ever collected. The server therefore empties that map
-after every 200 resolved classes.
+A version has 110 to 130 `class-jars` and shares most of them with its neighbors. The bytes of the classes
+in them are in memory as well, and the garbage collector drops those when the heap is short.
 
 `resources.repo` is the whole switch for the resource explorer, and the branches the clone holds
 are the granularity: the indexer reads `assets`, `diff`, `registries` and `atlas` and skips

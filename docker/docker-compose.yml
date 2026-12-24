@@ -45,7 +45,7 @@ services:
       # CACHE_REFERENCE_INDEXES: "16"    # 34 to 61 MB each
       # CACHE_DECLARATIONS: "8"          # 10 to 19 MB each
       # CACHE_NAME_MAPS: "8"             # 17 to 32 MB each
-      # CACHE_SYMBOL_SOLVERS: "8"        # 12 MB each, plus up to 40 MB that all of them share
+      # CACHE_CLASS_JARS: "2000"         # 120 KB average, 110 to 130 jars for each version
       # CACHE_TOKENS: "1000"             # 40 KB average, 970 KB for one of the largest classes
       # CACHE_PATHS: "2000"              # 19 KB per version
     volumes:

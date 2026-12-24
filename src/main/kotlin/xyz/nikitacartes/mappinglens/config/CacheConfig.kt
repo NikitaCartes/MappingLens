@@ -31,17 +31,11 @@ data class CacheConfig(
     /** Obfuscated-to-named maps built from the index, 17 to 32 MB per (version, namespace). */
     val nameMaps: Int = perGigabyte(1),
     /**
-     * JavaParser symbol solvers, which hold one open jar handle per library of the version.
-     *
-     * A fresh solver is 12 MB and grows as it resolves classes, to 57 MB after 240 of them, with no
-     * plateau in that range. Evicting a solver returns none of it, because
-     * `JavaParserFacade.instances` is a static `WeakHashMap<TypeSolver, JavaParserFacade>` whose
-     * value holds its own key, so no entry of that map is ever collected. Measured: after one solver
-     * grew to 36.4 MB, dropping it returned 0 and `JavaParserFacade.clearInstances()` returned
-     * 28.3 MB. TokenService therefore calls that once per 200 resolved classes, which keeps all the
-     * solvers together near the size one of them has after 200 classes.
+     * Class lists of jars, which the compiler reads to resolve tokens, 120 KB each on average. Each one
+     * holds its jar open. A version has 110 to 130 jars and shares most of them with its neighbors.
+     * The bytes of the classes come on top, and the garbage collector drops them when the heap is short.
      */
-    val symbolSolvers: Int = perGigabyte(1),
+    val classJars: Int = perGigabyte(250),
     /**
      * Resolved token lists, one per (version, class, namespace), each holding the class source.
      *
@@ -56,7 +50,7 @@ data class CacheConfig(
 ) {
     init {
         require(
-            listOf(referenceIndexes, declarations, nameMaps, symbolSolvers, tokens, paths).all { it > 0 }
+            listOf(referenceIndexes, declarations, nameMaps, classJars, tokens, paths).all { it > 0 }
         ) { "every cache limit must be at least 1, but was: $this" }
     }
 

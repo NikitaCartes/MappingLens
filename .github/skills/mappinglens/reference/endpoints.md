@@ -304,7 +304,7 @@ anchors and `fabric.mod.json` constraints are out of scope.
 - Returns `{source, tokens}`, where each token resolves one class/method/field identifier in the
   decompiled `.java` to `{startLine, startColumn, endLine, endColumn, type, className, name,
   descriptor, declaration}` (Monaco 1-based range, `endColumn` exclusive).
-- Use it to map a cursor position to an exact symbol. Identifiers the symbol solver cannot resolve
+- Use it to map a cursor position to an exact symbol. Identifiers the compiler cannot resolve
   are omitted, and a partial file still returns its resolvable tokens. Members that an anonymous class
   declares are omitted too.
 

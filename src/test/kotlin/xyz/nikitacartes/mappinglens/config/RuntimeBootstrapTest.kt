@@ -44,7 +44,7 @@ class RuntimeBootstrapTest {
                     reference-indexes = 1
                     declarations = 2
                     name-maps = 3
-                    symbol-solvers = 5
+                    class-jars = 5
                     tokens = 7
                     paths = 11
                 }

@@ -44,7 +44,8 @@ read-only GitCraft-стора, индекс открывается с `PRAGMA qu
 
 ## Требования
 
-- **JDK 21** (Gradle toolchain). Стек: Kotlin 2.2.20, Ktor 3.2.3, sqlite-jdbc.
+- **JDK 21** (Gradle toolchain). Серверу нужен именно JDK, а не JRE: `tokens` работает через
+  компилятор Java. Стек: Kotlin 2.2.20, Ktor 3.2.3, sqlite-jdbc.
 - **Node.js**, для frontend.
 - **Данные на диске:**
   - `index` читает `artifact-store` (с `mappings/`, `mc-versions/`, `decompiled/<ver>/`,
@@ -89,7 +90,7 @@ HOCON-файл `application.conf` создаётся из встроенного
 | `mappinglens.cache.reference-indexes`                    | 2 на ГБ               | `CACHE_REFERENCE_INDEXES`               | Reverse-reference индексы в памяти, 34-61 МБ каждый, только для версий, которых нет в индексе                       |
 | `mappinglens.cache.declarations`                         | 1 на ГБ               | `CACHE_DECLARATIONS`                    | Графы объявлений в памяти, 10-19 МБ каждый, только для версий, которых нет в индексе  |
 | `mappinglens.cache.name-maps`                            | 1 на ГБ               | `CACHE_NAME_MAPS`                       | Карты obf-в-именованное в памяти, 17-32 МБ на пару (версия, namespace)                     |
-| `mappinglens.cache.symbol-solvers`                       | 1 на ГБ               | `CACHE_SYMBOL_SOLVERS`                  | Symbol solver'ы JavaParser. Ограничивает только число записей, **не** память (см. ниже)    |
+| `mappinglens.cache.class-jars`                           | 250 на ГБ             | `CACHE_CLASS_JARS`                      | Списки классов в jar-ах, которые читает `tokens`, в среднем 120 КБ каждый                  |
 | `mappinglens.cache.tokens`                               | 125 на ГБ             | `CACHE_TOKENS`                          | Списки токенов, по одному на (версия, класс, namespace), 40 КБ-970 КБ каждый               |
 | `mappinglens.cache.paths`                                | `2000`                | `CACHE_PATHS`                           | Разрешённые пути к jar-ам и списки библиотек, 19 КБ на версию                              |
 
@@ -98,11 +99,8 @@ HOCON-файл `application.conf` создаётся из встроенного
 `declarations` остаются пустыми для всех версий, которые есть в индексе, так что полный индекс держит
 оба на нуле.
 
-`symbol-solvers` — исключение. Солвер начинает с 12 МБ и растёт по мере резолва классов: 57 МБ после
-240 классов, без выхода на плато в этом диапазоне. Вытеснение не возвращает ничего: JavaParser держит
-каждый солвер в `JavaParserFacade.instances`, статическом `WeakHashMap`, значение которого ссылается
-на собственный ключ, поэтому ни одна запись этой карты никогда не собирается. Поэтому сервер очищает
-эту карту после каждых 200 разобранных классов.
+У версии от 110 до 130 `class-jars`, и большую часть она делит с соседними версиями. Байты самих классов
+тоже остаются в памяти, но сборщик мусора убирает их, когда кучи не хватает.
 
 `resources.repo` — весь переключатель обозревателя ресурсов, а гранулярность задаёт набор веток в
 клоне: индексатор читает `assets`, `diff`, `registries` и `atlas` и пропускает те, которых нет.

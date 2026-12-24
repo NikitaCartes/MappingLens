@@ -67,7 +67,7 @@ data class SourcesConfig(
 
     /**
      * The jar files of [versionId]'s declared libraries, read from its Mojang mc-meta manifest and
-     * resolved against the flat `artifact-store/libraries/` pool. Gives the token symbol solver a
+     * resolved against the flat `artifact-store/libraries/` pool. Gives the token compiler a
      * complete compile classpath so library-typed identifiers (Guava, Brigadier, fastutil, …) resolve
      * instead of being dropped. Empty when the version has no mc-meta or none of its libraries are stored.
      */
@@ -210,7 +210,7 @@ data class AppConfig(
                 referenceIndexes = limit("reference-indexes", default.referenceIndexes),
                 declarations = limit("declarations", default.declarations),
                 nameMaps = limit("name-maps", default.nameMaps),
-                symbolSolvers = limit("symbol-solvers", default.symbolSolvers),
+                classJars = limit("class-jars", default.classJars),
                 tokens = limit("tokens", default.tokens),
                 paths = limit("paths", default.paths),
             )

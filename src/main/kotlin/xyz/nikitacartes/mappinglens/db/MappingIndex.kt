@@ -194,7 +194,8 @@ internal class ClassList(
 
 /** A class of one version. */
 class ClassRow internal constructor(val names: VersionNames, val position: Int) {
-    private val content = names.list.contents[position]
+    /** The number of the names and the members of the class. Equal classes of two versions have the same number. */
+    internal val content = names.list.contents[position]
     private val strings get() = names.index.strings
     private val classes get() = names.index.classes
 

@@ -47,7 +47,7 @@ class SyntheticPipelineTest {
     private lateinit var store: SyntheticStore
 
     @BeforeAll
-    // The symbol solver keeps its jars open, and Windows does not delete an open file.
+    // The token service keeps its jars open, and Windows does not delete an open file.
     fun index(@TempDir(cleanup = CleanupMode.NEVER) dir: Path) {
         tmp = dir
         store = SyntheticStore(tmp.resolve("shared")).create()
