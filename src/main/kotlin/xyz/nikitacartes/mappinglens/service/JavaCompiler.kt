@@ -2,6 +2,7 @@ package xyz.nikitacartes.mappinglens.service
 
 import com.sun.source.tree.CompilationUnitTree
 import com.sun.source.util.JavacTask
+import xyz.nikitacartes.mappinglens.db.Jar
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.Writer
@@ -9,7 +10,6 @@ import java.lang.ref.SoftReference
 import java.net.URI
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentLinkedQueue
-import java.util.zip.ZipFile
 import javax.tools.FileObject
 import javax.tools.ForwardingJavaFileManager
 import javax.tools.JavaFileManager.Location
@@ -69,28 +69,30 @@ object JavaCompiler {
     }
 }
 
-/** The classes of the jar at [path] by package. The file stays open as long as the object lives. */
-class ClassJar(path: Path) {
+/** The classes of [jar] by package. The jar stays open as long as the object lives. The [path] tells two jars apart. */
+class ClassJar(path: Path, jar: Jar) {
     val packages: Map<String, List<JavaFileObject>>
 
     init {
-        val zip = ZipFile(path.toFile())
         val uri = path.toUri()
-        packages = zip.entries().asSequence().map { it.name }
-            // A release-specific class of a multi-release jar lies under META-INF.
-            .filter { it.endsWith(".class") && !it.startsWith("META-INF/") && it != "module-info.class" }
-            .map { ClassFile(zip, uri, it.removeSuffix(".class").replace('/', '.')) }
+        packages = jar.names.asSequence()
+            .filter(::isOnClassPath)
+            .map { ClassFile(jar, uri, it.removeSuffix(".class").replace('/', '.')) }
             .groupBy { it.className.substringBeforeLast('.', "") }
+    }
+
+    companion object {
+        /** Whether the entry [name] is a class to compile against. A release-specific class of a multi-release jar lies under META-INF. */
+        fun isOnClassPath(name: String): Boolean = name.endsWith(".class") && !name.startsWith("META-INF/") && name != "module-info.class"
     }
 }
 
-private class ClassFile(private val zip: ZipFile, jar: URI, val className: String) : SimpleJavaFileObject(jar, Kind.CLASS) {
+private class ClassFile(private val jar: Jar, uri: URI, val className: String) : SimpleJavaFileObject(uri, Kind.CLASS) {
 
     /** The compiler reads the same few hundred classes for almost each source. */
     private var bytes = SoftReference<ByteArray>(null)
 
     override fun openInputStream(): InputStream = ByteArrayInputStream(
-        bytes.get() ?: zip.getInputStream(zip.getEntry(className.replace('.', '/') + ".class")).use { it.readAllBytes() }
-            .also { bytes = SoftReference(it) }
+        bytes.get() ?: jar.read(className.replace('.', '/') + ".class")!!.also { bytes = SoftReference(it) }
     )
 }

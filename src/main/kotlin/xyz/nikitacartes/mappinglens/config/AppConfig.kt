@@ -7,16 +7,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
-import java.io.File
+import xyz.nikitacartes.mappinglens.db.Jar
+import xyz.nikitacartes.mappinglens.db.StoreFiles
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.util.zip.ZipFile
-import kotlin.io.path.exists
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.isDirectory
 import kotlin.io.path.name
-import kotlin.io.path.readText
 
 data class SourcesConfig(
     val yarnRepo: String,
@@ -35,36 +33,33 @@ data class SourcesConfig(
     val pathCacheSize: Int = CacheConfig().paths,
     /** See [CacheConfig.openJars]. */
     val openJarLimit: Int = CacheConfig().openJars,
+    /** The path of the database, which the packs lie beside. Empty reads the files on the disk alone. */
+    val packs: String = "",
 ) {
+    /** What the server reads from the store. The pack of the mapping files is for the indexer alone. */
+    val files: StoreFiles by lazy {
+        StoreFiles(artifactStorePath(), if (packs.isEmpty()) emptyList() else listOf(StoreFiles.jarsPack(packs)), openJarLimit)
+    }
+
     // Resolving the decompiled / remapped jar requires a Files.list on every call.
     // Diff/source endpoints invoke it per file; cache the result per (version, key).
     private val decompiledJarCache = lruCache<Pair<String, String>, Path>(pathCacheSize)
     private val remappedJarCache = lruCache<Pair<String, String>, Path>(pathCacheSize)
     private val libraryJarsCache = lruCache<String, List<Path>>(pathCacheSize)
 
-    private val openJars = object : LinkedHashMap<Path, ZipFile>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: Map.Entry<Path, ZipFile>): Boolean =
-            (size > openJarLimit).also { if (it) eldest.value.close() }
-    }
-
-    /**
-     * Opens [jar] for one request, which closes it. A second file of the same jar stays open here, because
-     * Java reads the list of the entries one time for all open files of a jar. That list costs more than
-     * the read of a class. Windows does not let GitCraft replace an open file, so nothing stays open there.
-     */
-    fun open(jar: Path): ZipFile {
-        val zip = ZipFile(jar.toFile())
-        if (File.separatorChar == '/') synchronized(openJars) { openJars[jar] ?: openJars.put(jar, ZipFile(jar.toFile())) }
-        return zip
-    }
+    /** See [StoreFiles.open]. */
+    fun open(jar: Path): Jar = files.open(jar)
 
     fun artifactStorePath(): Path = Paths.get(artifactStore)
 
-    fun minecraftJarsPath(): Path = artifactStorePath().resolve("mc-versions")
+    /** The jar in the names of Mojang. A version for one side alone has no merged jar. */
+    fun officialJar(versionId: String): Path? = artifactStorePath().resolve("mc-versions").resolve(versionId).let { folder ->
+        files.firstJar(folder, "merged-") ?: files.firstJar(folder, "client") ?: files.firstJar(folder, "")
+    }
 
     fun decompiledSourceJar(versionId: String, mappingType: String): Path? =
         cachedJar(decompiledJarCache, versionId to mappingType) {
-            findFirstJar(artifactStorePath().resolve("decompiled").resolve(versionId), "merged-map_${mappingType}")
+            files.firstJar(artifactStorePath().resolve("decompiled").resolve(versionId), "merged-map_${mappingType}")
         }
 
     fun remappedJar(versionId: String, namespace: String): Path? {
@@ -74,7 +69,7 @@ data class SourcesConfig(
             else -> return null
         }
         return cachedJar(remappedJarCache, versionId to mappingType) {
-            findFirstJar(artifactStorePath().resolve("remapped-mc").resolve(versionId), "merged-remapped-map_${mappingType}")
+            files.firstJar(artifactStorePath().resolve("remapped-mc").resolve(versionId), "merged-remapped-map_${mappingType}")
         }
     }
 
@@ -83,7 +78,7 @@ data class SourcesConfig(
      * not there yet is not remembered, and a remembered one is used only while the file exists.
      */
     private fun <K> cachedJar(cache: MutableMap<K, Path>, key: K, resolve: () -> Path?): Path? =
-        cache[key]?.takeIf { it.exists() } ?: resolve()?.also { cache[key] = it }
+        cache[key]?.takeIf(files::exists) ?: resolve()?.also { cache[key] = it }
 
     /**
      * The jar files of [versionId]'s declared libraries, read from its Mojang mc-meta manifest and
@@ -99,13 +94,17 @@ data class SourcesConfig(
     }
 
     private fun resolveLibraryJars(versionId: String): List<Path> {
-        val meta = newestMcMeta(versionId) ?: return emptyList()
         val libDir = artifactStorePath().resolve("libraries")
-        return libraryBasenames(meta).mapNotNull { bn -> libDir.resolve(bn).takeIf { it.exists() } }
+        val names = newestMcMeta(versionId)?.let(::libraryBasenames)
+            ?: libraryList(versionId).takeIf(files::exists)?.let { files.read(it).decodeToString().lines() }
+        return names.orEmpty().map(libDir::resolve).filter(files::exists)
     }
 
+    /** Where the pack keeps the names of the libraries of [versionId], one on each line. */
+    internal fun libraryList(versionId: String): Path = artifactStorePath().resolve("library-lists").resolve(versionId)
+
     /** Newest `mc-meta/mojang-launcher/<versionId>_<sha1>.json` for the canonical [versionId], or null. */
-    private fun newestMcMeta(versionId: String): Path? {
+    internal fun newestMcMeta(versionId: String): Path? {
         val dir = artifactStorePath().resolve("mc-meta").resolve("mojang-launcher")
         if (!dir.isDirectory()) return null
         return Files.list(dir).use { stream ->
@@ -116,8 +115,8 @@ data class SourcesConfig(
     }
 
     /** Library jar file names from a mc-meta manifest (`libraries[].downloads.artifact.path` basenames). */
-    private fun libraryBasenames(metaFile: Path): List<String> = try {
-        val obj = META_JSON.parseToJsonElement(metaFile.readText()) as? JsonObject ?: return emptyList()
+    internal fun libraryBasenames(metaFile: Path): List<String> = try {
+        val obj = META_JSON.parseToJsonElement(Files.readString(metaFile)) as? JsonObject ?: return emptyList()
         val libs = obj["libraries"] as? JsonArray ?: return emptyList()
         libs.mapNotNull { lib ->
             ((lib as? JsonObject)?.get("downloads") as? JsonObject)
@@ -127,16 +126,6 @@ data class SourcesConfig(
         }
     } catch (e: Exception) {
         emptyList()
-    }
-
-    private fun findFirstJar(versionDir: Path, prefix: String): Path? {
-        if (!versionDir.exists() || !versionDir.isDirectory()) return null
-        return Files.list(versionDir).use { stream ->
-            stream.filter { p -> p.name.startsWith(prefix) && p.name.endsWith(".jar") }
-                .sorted(compareBy { it.name })
-                .findFirst()
-                .orElse(null)
-        }
     }
 
     companion object {
@@ -205,6 +194,7 @@ data class AppConfig(
                         ml.propertyOrNull("sources.unobfuscated-intermediary-mappings")?.getString().orEmpty(),
                     pathCacheSize = cache.paths,
                     openJarLimit = cache.openJars,
+                    packs = ml.property("database.path").getString(),
                 ),
                 cache = cache,
                 initialVersions = ml.propertyOrNull("indexing.initial-versions")?.getList() ?: emptyList(),

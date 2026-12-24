@@ -6,6 +6,7 @@ import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.db.JarContents
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.ingestion.ResourceIndexer
+import xyz.nikitacartes.mappinglens.ingestion.StorePacker
 import xyz.nikitacartes.mappinglens.model.ApiError
 import xyz.nikitacartes.mappinglens.routes.*
 import xyz.nikitacartes.mappinglens.service.*
@@ -38,6 +39,8 @@ import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.yaml.snakeyaml.Yaml
 import java.net.InetAddress
+import java.nio.file.Paths
+import java.time.Duration
 import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
@@ -52,9 +55,10 @@ fun main(args: Array<String>) {
     when (command) {
         "index" -> runIndex(rest, log)
         "index-resources" -> runIndexResources(rest, log)
+        "pack" -> runPack(rest, log)
         "serve" -> runServe(rest, log)
         else -> {
-            System.err.println("Unknown command '$command'. Usage: mappinglens [serve|index|index-resources] [options]")
+            System.err.println("Unknown command '$command'. Usage: mappinglens [serve|index|index-resources|pack] [options]")
             exitProcess(2)
         }
     }
@@ -113,6 +117,27 @@ private fun runIndexResources(args: Array<String>, log: Logger) {
     }
     log.info("Building resource index from {} (config {})", repo, startup.configPath)
     ResourceIndexer(repo, startup.appConfig.databasePath, fts).run()
+}
+
+/**
+ * Offline: copy the GitCraft store into the packs beside the index, each content one time.
+ *
+ * `-delete-after=30` deletes the files that did not change for 30 days. Without it nothing is deleted.
+ * `-list=<file>` writes the names and the sizes of the packed files.
+ */
+private fun runPack(args: Array<String>, log: Logger) {
+    val startup = RuntimeBootstrap.load(args)
+    fun option(name: String) = args.firstOrNull { it.trimStart('-').startsWith("$name=") }?.substringAfter('=')
+    val days = option("delete-after")
+    if (days != null && (days.toLongOrNull() ?: -1) < 0) {
+        System.err.println("-delete-after needs a number of days, but was: $days")
+        exitProcess(2)
+    }
+    val failed = StorePacker(startup.appConfig).run(days?.let { Duration.ofDays(it.toLong()) }, option("list")?.let { Paths.get(it) })
+    if (failed.isNotEmpty()) {
+        log.error("{} files are not in the packs, and they stay where they are: {}", failed.size, failed.joinToString())
+        exitProcess(1)
+    }
 }
 
 /** Online: start the stateless HTTP server over the prebuilt read-only index. */

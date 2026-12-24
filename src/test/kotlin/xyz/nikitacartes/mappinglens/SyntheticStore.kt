@@ -44,6 +44,7 @@ class SyntheticStore(private val root: Path) {
             mojmapRepo = mojmapRepo.toString(),
             intermediaryMappings = root.resolve("intermediary").toString(),
             artifactStore = store.toString(),
+            packs = root.resolve("index/mappinglens.db").toString(),
         ),
         initialVersions = emptyList(),
         search = SearchConfig(maxResults = 200, defaultResults = 50),

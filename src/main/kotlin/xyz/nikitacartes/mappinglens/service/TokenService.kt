@@ -59,7 +59,7 @@ class TokenService(private val config: AppConfig, private val bytecodeService: B
 
     /** Null for an unreadable jar, which costs a few unresolved names and not the whole answer. */
     private fun classJar(path: Path): ClassJar? =
-        (jarCache[path] ?: Optional.ofNullable(runCatching { ClassJar(path) }.getOrNull()).also { jarCache[path] = it })
+        (jarCache[path] ?: Optional.ofNullable(runCatching { ClassJar(path, config.sources.open(path)) }.getOrNull()).also { jarCache[path] = it })
             .orElse(null)
 
     companion object {

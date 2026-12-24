@@ -9,6 +9,7 @@ import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.db.ClassContents
 import xyz.nikitacartes.mappinglens.db.ClassRow
 import xyz.nikitacartes.mappinglens.db.IndexFile
+import xyz.nikitacartes.mappinglens.db.Jar
 import xyz.nikitacartes.mappinglens.db.MappingIndex
 import xyz.nikitacartes.mappinglens.db.MemberRow
 import xyz.nikitacartes.mappinglens.db.VersionNames
@@ -19,7 +20,6 @@ import java.nio.file.Files
 import java.nio.file.Paths
 import java.util.BitSet
 import java.util.concurrent.ConcurrentHashMap
-import java.util.zip.ZipFile
 import kotlin.io.path.exists
 
 class DiffService(private val file: IndexFile, private val config: AppConfig? = null) {
@@ -284,7 +284,7 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         val candidates = changedSources(file.index(), from, to, mappingType, normalizedPath).orEmpty()
         val selectedFiles = candidates.take(limit)
         // Open each decompiled source JAR once for the whole iteration to avoid re-opening
-        // ZipFile per file (a single diff/patch call can touch hundreds of files).
+        // jar per file (a single diff/patch call can touch hundreds of files).
         val patches = SourceJarReader(config, from, mappingType).use { fromReader ->
             SourceJarReader(config, to, mappingType).use { toReader ->
                 selectedFiles.parallelStream().map { file ->
@@ -396,25 +396,22 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
 
     /**
      * Holds the decompiled-source jar open for the lifetime of a single diff/patch call. Each thread has a
-     * [ZipFile] of its own, because a ZipFile serves one thread at a time. They share the list of entries.
+     * [Jar] of its own, because a zip file serves one thread at a time. They share the list of entries.
      */
     private class SourceJarReader(config: AppConfig?, versionId: String, mappingType: String) : AutoCloseable {
         private val sources = config?.sources
         private val jar = sources?.decompiledSourceJar(versionId, mappingType)
-        private val zips = ConcurrentHashMap<Thread, ZipFile>()
+        private val open = ConcurrentHashMap<Thread, Jar>()
 
         fun read(relativePath: String): String? {
-            val zip = zips[Thread.currentThread()]
-                ?: jar?.let { runCatching { sources?.open(it) }.getOrNull() }?.also { zips[Thread.currentThread()] = it }
+            val mine = open[Thread.currentThread()]
+                ?: jar?.let { runCatching { sources?.open(it) }.getOrNull() }?.also { open[Thread.currentThread()] = it }
                 ?: return null
-            val entry = zip.getEntry(relativePath) ?: return null
-            return runCatching {
-                zip.getInputStream(entry).bufferedReader().use { it.readText() }
-            }.getOrNull()
+            return runCatching { mine.read(relativePath)?.decodeToString() }.getOrNull()
         }
 
         override fun close() {
-            zips.values.forEach { it.runCatching { close() } }
+            open.values.forEach { it.runCatching { close() } }
         }
     }
 

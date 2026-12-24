@@ -5,9 +5,8 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.FieldVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
+import xyz.nikitacartes.mappinglens.db.Jar
 import xyz.nikitacartes.mappinglens.service.Descriptors
-import java.nio.file.Path
-import java.util.zip.ZipFile
 
 /** What one class file declares, in the names of its own jar. */
 data class ClassHeader(
@@ -31,15 +30,10 @@ object JarDeclarations {
     private const val NOT_INHERITED = Opcodes.ACC_PRIVATE or Opcodes.ACC_STATIC
 
     /** Every class of [jar] by its internal name. */
-    fun scan(jar: Path): Map<String, ClassHeader> = ZipFile(jar.toFile()).use { zip ->
-        zip.entries().asSequence()
-            .filter { !it.isDirectory && it.name.endsWith(".class") }
-            .associate { entry ->
-                val collector = Collector()
-                zip.getInputStream(entry).use { ClassReader(it) }
-                    .accept(collector, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
-                collector.name to ClassHeader(collector.access, collector.supertypes, collector.members)
-            }
+    fun scan(jar: Jar): Map<String, ClassHeader> = jar.names.filter { it.endsWith(".class") }.associate { name ->
+        val collector = Collector()
+        ClassReader(jar.read(name)!!).accept(collector, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+        collector.name to ClassHeader(collector.access, collector.supertypes, collector.members)
     }
 
     /** What the official names of a version are. */

@@ -1,6 +1,7 @@
 package xyz.nikitacartes.mappinglens.service
 
 import xyz.nikitacartes.mappinglens.db.DeclarationLookup
+import xyz.nikitacartes.mappinglens.db.Jar
 import xyz.nikitacartes.mappinglens.db.JarContents
 import xyz.nikitacartes.mappinglens.model.ReferenceChanges
 import xyz.nikitacartes.mappinglens.model.ReferenceDiffResponse
@@ -15,8 +16,6 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.Handle
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
-import java.io.File
-import java.util.zip.ZipFile
 
 /** Referring site -> how many instructions in that site hit one target. */
 internal typealias Referrers = Map<ReferenceService.Referrer, Int>
@@ -400,15 +399,12 @@ class ReferenceService(private val jars: JarContents) {
          * list of every class file: that list peaked at ~150 MB per version, on top of the index it
          * was only there to help build.
          */
-        fun scanJar(jar: File): Index = ZipFile(jar).use { zip ->
+        fun scanJar(jar: Jar): Index {
             // ponytail: an entry path is the internal name for every jar this reads. Parsing all
             // 11k class files a second time only to read that name back cost 350 ms per version.
-            val classNames = zip.classEntries().map { it.name.removeSuffix(".class") }.toHashSet()
-            scan(classNames, zip.classEntries().map { entry -> zip.getInputStream(entry).use { it.readBytes() } })
+            val classes = jar.names.filter { it.endsWith(".class") }
+            return scan(classes.mapTo(HashSet()) { it.removeSuffix(".class") }, classes.asSequence().map { jar.read(it)!! })
         }
-
-        private fun ZipFile.classEntries() = entries().asSequence()
-            .filter { !it.isDirectory && it.name.endsWith(".class") }
 
         /**
          * Reverse index over a set of class files. Pure over the bytes (no jar/config), so it is

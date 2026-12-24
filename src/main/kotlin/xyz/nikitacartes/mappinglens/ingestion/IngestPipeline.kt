@@ -4,12 +4,12 @@ import org.slf4j.LoggerFactory
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.data.GitCraftStore
 import xyz.nikitacartes.mappinglens.db.Declarations
-import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.db.IndexWriter
+import xyz.nikitacartes.mappinglens.db.Jar
 import xyz.nikitacartes.mappinglens.db.References
+import xyz.nikitacartes.mappinglens.db.StoreFiles
 import xyz.nikitacartes.mappinglens.db.VersionRow
 import xyz.nikitacartes.mappinglens.service.ReferenceService
-import java.nio.file.Path
 import java.nio.file.Paths
 import java.time.Instant
 import java.util.concurrent.Callable
@@ -25,12 +25,18 @@ import java.util.concurrent.Future
 class IngestPipeline(private val config: AppConfig) {
     private val log = LoggerFactory.getLogger(IngestPipeline::class.java)
 
+    private val files = StoreFiles(
+        config.sources.artifactStorePath(),
+        listOf(StoreFiles.jarsPack(config.databasePath), StoreFiles.mappingsPack(config.databasePath)),
+    )
+
     private val store = GitCraftStore(
-        artifactStore = Paths.get(config.sources.artifactStore),
+        artifactStore = config.sources.artifactStorePath(),
         intermediaryMappingsDir = Paths.get(config.sources.intermediaryMappings),
         unobfuscatedIntermediaryDir = config.sources.unobfuscatedIntermediaryMappings
             .takeIf { it.isNotBlank() }?.let { Paths.get(it) },
         mappings = config.mappings,
+        files = files,
     )
 
     /**
@@ -92,32 +98,11 @@ class IngestPipeline(private val config: AppConfig) {
 
             val forced = if (force) targets.toSet() else emptySet()
             val versions = index.versions()
-            buildFromJars(index, "decls", versions, declarations, forced) { jar -> Declarations.scan(jar.toFile()).mapValues { Declarations.encode(it.value) } }
+            buildFromJars(index, "decls", versions, declarations, forced) { jar -> Declarations.scan(jar).mapValues { Declarations.encode(it.value) } }
             buildFromJars(index, "refs", versions.filter { it.variantOf == null }, references, forced) { jar ->
-                ReferenceService.scanJar(jar.toFile()).mapValues { References.encode(it.value) }
+                ReferenceService.scanJar(jar).mapValues { References.encode(it.value) }
             }
             return failed
-        }
-    }
-
-    /**
-     * Reads [items] on other threads and hands each result to [use] in the order of the list. No more
-     * than [READERS] results wait, because one of them can hold every source file of a version.
-     */
-    private fun <T, R> readAhead(items: List<T>, read: (T) -> R, use: (T, Result<R>) -> Unit) {
-        val pool = Executors.newFixedThreadPool(READERS)
-        try {
-            val waiting = ArrayDeque<Future<Result<R>>>()
-            val rest = items.iterator()
-            for (item in items) {
-                while (waiting.size < READERS && rest.hasNext()) {
-                    val next = rest.next()
-                    waiting += pool.submit(Callable { runCatching { read(next) } })
-                }
-                use(item, waiting.removeFirst().get())
-            }
-        } finally {
-            pool.shutdownNow()
         }
     }
 
@@ -139,20 +124,20 @@ class IngestPipeline(private val config: AppConfig) {
         versions: List<VersionRow>,
         scope: String,
         forced: Set<String>,
-        scan: (Path) -> Map<String, ByteArray>,
+        scan: (Jar) -> Map<String, ByteArray>,
     ) {
         if (scope == "none") return
         val started = System.currentTimeMillis()
         val todo = config.mappings.flatMap { namespace ->
             val stamps = index.stamps("$table-$namespace")
             versions.filter { scope == "all" || it.releaseType == "release" || it.id in stamps }
-                .mapNotNull { version -> config.sources.remappedJar(version.versionId, namespace)?.let { Triple(version, namespace, it) } }
-                .filter { (version, _, jar) -> version.versionId in forced || stamps[version.id] != IndexFile.stamp(jar) }
+                .mapNotNull { version -> store.remappedJar(version.versionId, namespace)?.let { Triple(version, namespace, it) } }
+                .filter { (version, _, jar) -> version.versionId in forced || stamps[version.id] != files.stamp(jar) }
         }
         if (todo.isEmpty()) return
         log.info("Reading the {} of {} version/namespace pairs", table, todo.size)
-        readAhead(todo, { (_, _, jar) -> scan(jar) }) { (version, namespace, jar), content ->
-            index.writeOwners(version.id, table, namespace, IndexFile.stamp(jar), content.getOrThrow())
+        readAhead(todo, { (_, _, jar) -> files.open(jar).use(scan) }) { (version, namespace, jar), content ->
+            index.writeOwners(version.id, table, namespace, files.stamp(jar), content.getOrThrow())
             log.debug("  {} of {} ({}) built", table, version.versionId, namespace)
         }
         log.info("Built them in {}s", (System.currentTimeMillis() - started) / 1000)
@@ -240,7 +225,7 @@ class IngestPipeline(private val config: AppConfig) {
     ).filter { (mappingType, _) -> mappingType in config.mappings }.associate { (mappingType, root) ->
         mappingType to try {
             val sourceJar = store.decompiledJar(versionId, mappingType)
-            if (sourceJar != null) SourceScanner.scanJar(sourceJar) else SourceScanner(Paths.get(root)).scan(versionId)
+            if (sourceJar != null) files.open(sourceJar).use(SourceScanner::scanJar) else SourceScanner(Paths.get(root)).scan(versionId)
         } catch (e: Exception) {
             log.warn("Source scan failed for {} at {}: {}", mappingType, root, e.message)
             null
@@ -256,9 +241,28 @@ class IngestPipeline(private val config: AppConfig) {
             else -> "snapshot"
         }
     }
+}
 
-    private companion object {
-        /** The threads that read ahead. Each holds up to 200 MB for one version, so a small heap gets fewer. */
-        val READERS = minOf(4, Runtime.getRuntime().availableProcessors(), maxOf(1, (Runtime.getRuntime().maxMemory() shr 29).toInt()))
+/** The threads that read ahead. Each holds up to 200 MB for one version, so a small heap gets fewer. */
+private val READERS = minOf(4, Runtime.getRuntime().availableProcessors(), maxOf(1, (Runtime.getRuntime().maxMemory() shr 29).toInt()))
+
+/**
+ * Reads [items] on other threads and hands each result to [use] in the order of the list. No more
+ * than [READERS] results wait, because one of them can hold every source file of a version.
+ */
+internal fun <T, R> readAhead(items: List<T>, read: (T) -> R, use: (T, Result<R>) -> Unit) {
+    val pool = Executors.newFixedThreadPool(READERS)
+    try {
+        val waiting = ArrayDeque<Future<Result<R>>>()
+        val rest = items.iterator()
+        for (item in items) {
+            while (waiting.size < READERS && rest.hasNext()) {
+                val next = rest.next()
+                waiting += pool.submit(Callable { runCatching { read(next) } })
+            }
+            use(item, waiting.removeFirst().get())
+        }
+    } finally {
+        pool.shutdownNow()
     }
 }

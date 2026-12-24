@@ -22,9 +22,9 @@ class RealDataIngestionComponentsTest {
     @BeforeAll
     fun loadRealMappings() {
         RealDataTestConfig.assumeAvailable()
-        yarnTrees = RealDataTestConfig.versions.associateWith { TinyV2Parser.parse(RealDataTestConfig.yarnMappingFor(it)) }
-        mojmapTrees = RealDataTestConfig.versions.associateWith { TinyV2Parser.parse(RealDataTestConfig.mojmapMappingFor(it)) }
-        intermediaryTrees = RealDataTestConfig.versions.associateWith { TinyV2Parser.parse(RealDataTestConfig.intermediaryMappingFor(it)) }
+        yarnTrees = RealDataTestConfig.versions.associateWith { TinyV2Parser.parse(Files.readString(RealDataTestConfig.yarnMappingFor(it)).reader()) }
+        mojmapTrees = RealDataTestConfig.versions.associateWith { TinyV2Parser.parse(Files.readString(RealDataTestConfig.mojmapMappingFor(it)).reader()) }
+        intermediaryTrees = RealDataTestConfig.versions.associateWith { TinyV2Parser.parse(Files.readString(RealDataTestConfig.intermediaryMappingFor(it)).reader()) }
     }
 
     @Test

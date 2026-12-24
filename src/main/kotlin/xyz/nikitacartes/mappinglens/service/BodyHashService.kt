@@ -65,12 +65,8 @@ class BodyHashService(private val config: AppConfig, private val file: IndexFile
     private fun hashesIn(version: String, namespace: String, names: VersionNames?, targets: List<Target>): List<String?> {
         val jar = config.sources.remappedJar(version, namespace) ?: return targets.map { null }
         val remapper = names?.let { intermediaryRemapper(it, namespace) }
-        return config.sources.open(jar).use { zip ->
-            targets.map { target ->
-                val entry = zip.getEntry("${target.owner}.class") ?: return@map null
-                val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                hashOf(bytes, target, remapper)
-            }
+        return config.sources.open(jar).use { open ->
+            targets.map { target -> open.read("${target.owner}.class")?.let { hashOf(it, target, remapper) } }
         }
     }
 

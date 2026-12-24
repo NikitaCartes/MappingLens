@@ -1,6 +1,7 @@
 package xyz.nikitacartes.mappinglens.service
 
 import xyz.nikitacartes.mappinglens.config.AppConfig
+import xyz.nikitacartes.mappinglens.db.Jar
 import xyz.nikitacartes.mappinglens.model.ValidateEntry
 import xyz.nikitacartes.mappinglens.model.ValidateRequest
 import xyz.nikitacartes.mappinglens.model.ValidateResponse
@@ -12,7 +13,6 @@ import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
-import java.util.zip.ZipFile
 
 /**
  * "Do my mixins still hold?" — one mixin target for each version of a range, collapsed into spans
@@ -73,12 +73,12 @@ class ValidateService(
     /** One verdict for each target, in the same order. */
     private fun checkAll(version: String, namespace: String, targets: List<ValidateTarget>): List<Verdict> {
         val jar = config.sources.remappedJar(version, namespace) ?: return targets.map { Verdict("missing") }
-        return config.sources.open(jar).use { zip -> targets.map { check(zip, it) } }
+        return config.sources.open(jar).use { open -> targets.map { check(open, it) } }
     }
 
-    private fun check(zip: ZipFile, target: ValidateTarget): Verdict {
+    private fun check(jar: Jar, target: ValidateTarget): Verdict {
         val at = target.at?.target
-        val owner = readClass(zip, target.owner, at) ?: return Verdict("missing", reason = "unknown-owner")
+        val owner = readClass(jar, target.owner, at) ?: return Verdict("missing", reason = "unknown-owner")
         val descriptors = owner.overloads[target.method].orEmpty()
         val wanted = descriptors.filter { target.descriptor == null || it == target.descriptor }
         // The method of this class that holds the call now, when exactly one does. It costs nothing:
@@ -92,7 +92,7 @@ class ValidateService(
             }
             // A renamed method is `missing` the way `/exists` reports it, but the call it carried is
             // still findable, and that is the edit the mixin needs.
-            val above = upwards(zip, target, owner.parents)
+            val above = upwards(jar, target, owner.parents)
             return if (above.status == "missing") above.copy(movedTo = holder, reason = "unknown-target") else above
         }
         if (at == null) return Verdict("ok")
@@ -108,14 +108,14 @@ class ValidateService(
      * that declares the method, so the target has to move up with it. A supertype that carries only
      * the name is reported as `renamed`, because the descriptor is what has to change either way.
      */
-    private fun upwards(zip: ZipFile, target: ValidateTarget, parents: List<String>): Verdict {
+    private fun upwards(jar: Jar, target: ValidateTarget, parents: List<String>): Verdict {
         val queue = ArrayDeque(parents)
         val seen = HashSet<String>()
         var renamed: String? = null
         while (queue.isNotEmpty()) {
             val name = queue.removeFirst()
             if (name == "java/lang/Object" || !seen.add(name)) continue
-            val cls = readClass(zip, name, null) ?: continue
+            val cls = readClass(jar, name, null) ?: continue
             queue += cls.parents
             val descriptors = cls.overloads[target.method] ?: continue
             val match = descriptors.firstOrNull { target.descriptor == null || it == target.descriptor }
@@ -181,9 +181,8 @@ class ValidateService(
     }
 
     /** Null when the jar has no such class. A null [at] skips the code, which is the cheaper parse. */
-    private fun readClass(zip: ZipFile, name: String, at: String?): Declared? {
-        val entry = zip.getEntry("$name.class") ?: return null
-        val bytes = zip.getInputStream(entry).use { it.readBytes() }
+    private fun readClass(jar: Jar, name: String, at: String?): Declared? {
+        val bytes = jar.read("$name.class") ?: return null
         val overloads = HashMap<String, MutableList<String>>()
         val hits = HashMap<String, Int>()
         var parents = emptyList<String>()

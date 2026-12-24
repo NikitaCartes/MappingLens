@@ -1,10 +1,11 @@
 package xyz.nikitacartes.mappinglens.data
 
 import xyz.nikitacartes.mappinglens.config.AppConfig
-import xyz.nikitacartes.mappinglens.db.IndexFile
+import xyz.nikitacartes.mappinglens.db.StoreFiles
 import xyz.nikitacartes.mappinglens.ingestion.CorrespondenceResolver
 import xyz.nikitacartes.mappinglens.ingestion.JarDeclarations
 import xyz.nikitacartes.mappinglens.ingestion.MojmapMerge
+import xyz.nikitacartes.mappinglens.ingestion.ParsedMappings
 import xyz.nikitacartes.mappinglens.ingestion.TinyV2Parser
 import xyz.nikitacartes.mappinglens.ingestion.UnifiedClassEntry
 import xyz.nikitacartes.mappinglens.ingestion.UnobfuscatedJarScanner
@@ -18,15 +19,9 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import org.slf4j.LoggerFactory
-import java.nio.file.Files
 import java.nio.file.Path
 import java.util.Optional
 import java.util.concurrent.ConcurrentHashMap
-import java.util.stream.Collectors
-import java.util.zip.ZipFile
-import kotlin.io.path.exists
-import kotlin.io.path.isDirectory
-import kotlin.io.path.name
 
 /**
  * Read-only access to the GitCraft data store, keyed by **canonical version id** (the space-form
@@ -47,6 +42,8 @@ class GitCraftStore(
      * the store held no file for it, which is what a store built without it looks like anyway.
      */
     val mappings: Set<String> = AppConfig.ALL_MAPPINGS,
+    /** The files of [artifactStore], on the disk and in the packs. */
+    private val files: StoreFiles = StoreFiles(artifactStore),
 ) {
     private val log = LoggerFactory.getLogger(GitCraftStore::class.java)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -57,10 +54,10 @@ class GitCraftStore(
     private val mcVersionsDir = artifactStore.resolve("mc-versions")
 
     // The mappings dir holds thousands of files for ~600 versions; list it once.
-    private val mappingNames: Set<String> by lazy { listNames(mappingsDir) }
-    private val intermediaryNames: Set<String> by lazy { listNames(intermediaryMappingsDir) }
+    private val mappingNames: Set<String> by lazy { files.names(mappingsDir) }
+    private val intermediaryNames: Set<String> by lazy { files.names(intermediaryMappingsDir) }
     private val unobfuscatedIntermediaryNames: Set<String> by lazy {
-        unobfuscatedIntermediaryDir?.let { listNames(it) } ?: emptySet()
+        unobfuscatedIntermediaryDir?.let { files.names(it) } ?: emptySet()
     }
 
     private val jarCache = ConcurrentHashMap<String, Optional<Path>>()
@@ -164,15 +161,15 @@ class GitCraftStore(
 
     /** Decompiled `.java` source jar for yarn/mojmap. */
     fun decompiledJar(version: String, namespace: String): Path? =
-        cachedJar("dec|$version|$namespace") { firstJar(decompiledDir.resolve(version), "merged-map_$namespace") }
+        cachedJar("dec|$version|$namespace") { files.firstJar(decompiledDir.resolve(version), "merged-map_$namespace") }
 
     /** Remapped (named) `.class` jar for yarn/mojmap — used for bytecode. */
     fun remappedJar(version: String, namespace: String): Path? =
-        cachedJar("rem|$version|$namespace") { firstJar(remappedDir.resolve(version), "merged-remapped-map_$namespace") }
+        cachedJar("rem|$version|$namespace") { files.firstJar(remappedDir.resolve(version), "merged-remapped-map_$namespace") }
 
     /** Obfuscated merged client+server jar. */
     fun obfMergedJar(version: String): Path? =
-        cachedJar("obf|$version") { firstJar(mcVersionsDir.resolve(version), "merged-") }
+        cachedJar("obf|$version") { files.firstJar(mcVersionsDir.resolve(version), "merged-") }
 
     private fun cachedJar(key: String, resolve: () -> Path?): Path? =
         jarCache.computeIfAbsent(key) { Optional.ofNullable(resolve()) }.orElse(null)
@@ -194,9 +191,8 @@ class GitCraftStore(
     fun gameInfo(version: String): GameInfo? {
         val jar = obfMergedJar(version) ?: remappedJar(version, "mojmap") ?: remappedJar(version, "yarn") ?: return null
         return try {
-            ZipFile(jar.toFile()).use { zip ->
-                val entry = zip.getEntry("version.json") ?: return null
-                val obj = zip.getInputStream(entry).use { json.parseToJsonElement(it.reader().readText()) }.jsonObject
+            files.open(jar).use {
+                val obj = json.parseToJsonElement((it.read("version.json") ?: return null).decodeToString()).jsonObject
                 GameInfo(
                     protocolVersion = obj.number("protocol_version"),
                     dataVersion = obj.number("world_version"),
@@ -223,16 +219,6 @@ class GitCraftStore(
 
     private fun JsonObject.number(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
 
-    private fun firstJar(dir: Path, prefix: String): Path? {
-        if (!dir.exists() || !dir.isDirectory()) return null
-        return Files.list(dir).use { stream ->
-            stream.filter { it.name.startsWith(prefix) && it.name.endsWith(".jar") }
-                .sorted(compareBy { it.name })
-                .findFirst()
-                .orElse(null)
-        }
-    }
-
     // ---------------------------------------------------------------- enumeration
 
     /**
@@ -241,17 +227,22 @@ class GitCraftStore(
      * resolve to no usable data are dropped.
      */
     fun versionIds(): List<String> {
-        val ids = LinkedHashSet<String>()
-        ids += catalog.all().map { it.canonical }
-        ids += subdirNames(decompiledDir)
-        ids += subdirNames(remappedDir)
-        ids += subdirNames(mcVersionsDir)
-        ids += intermediaryVersionNames()
-        ids += artifactMappingVersionNames()
-
+        val ids = candidateIds()
         val resolvable = ids.filter { resolve(it).hasAny }
         log.info("Enumerated {} resolvable versions (of {} candidate ids)", resolvable.size, ids.size)
-        return catalog.sorted(resolvable)
+        return resolvable
+    }
+
+    /** Every id that the store names, in the order of [versionIds]. */
+    fun candidateIds(): List<String> {
+        val ids = LinkedHashSet<String>()
+        ids += catalog.all().map { it.canonical }
+        ids += files.names(decompiledDir)
+        ids += files.names(remappedDir)
+        ids += files.names(mcVersionsDir)
+        ids += intermediaryVersionNames()
+        ids += artifactMappingVersionNames()
+        return catalog.sorted(ids)
     }
 
     fun resolve(version: String): VersionSources {
@@ -296,9 +287,9 @@ class GitCraftStore(
      */
     fun inputs(version: String): Set<String> {
         val src = resolve(version)
-        val files = listOfNotNull(src.intermediary, src.unobfuscatedIntermediary, src.yarn, officialJar(src)) +
+        val read = listOfNotNull(src.intermediary, src.unobfuscatedIntermediary, src.yarn, officialJar(src)) +
             src.mojmaps + mappings.mapNotNull { decompiledJar(version, it) }
-        return files.mapTo(sortedSetOf("format $INDEX_FORMAT"), IndexFile::stamp)
+        return read.mapTo(sortedSetOf("format $INDEX_FORMAT"), files::stamp)
     }
 
     // ---------------------------------------------------------------- parse convenience
@@ -317,19 +308,17 @@ class GitCraftStore(
             src.hasMojmap -> JarDeclarations.Official.LISTED
             else -> JarDeclarations.Official.UNLISTED
         }
-        return JarDeclarations.join(classes, JarDeclarations.scan(jar), official, src.hasIntermediaryNames, src.hasYarn)
+        return JarDeclarations.join(classes, files.open(jar).use(JarDeclarations::scan), official, src.hasIntermediaryNames, src.hasYarn)
     }
 
     private fun parseMappings(src: VersionSources): List<UnifiedClassEntry> {
         if (src.unobfuscated && src.unobfuscatedJar != null) {
-            return UnobfuscatedJarScanner.scan(
-                src.unobfuscatedJar,
-                src.unobfuscatedIntermediary?.let { TinyV2Parser.parse(it) },
-            )
+            val names = src.unobfuscatedIntermediary?.let(::parseTiny)
+            return files.open(src.unobfuscatedJar).use { UnobfuscatedJarScanner.scan(it, names) }
         }
-        val intermediary = src.intermediary?.let { TinyV2Parser.parse(it) }
-        val yarn = src.yarn?.let { TinyV2Parser.parse(it) }
-        val mojmap = MojmapMerge.merge(src.mojmaps.map { TinyV2Parser.parse(it) })
+        val intermediary = src.intermediary?.let(::parseTiny)
+        val yarn = src.yarn?.let(::parseTiny)
+        val mojmap = MojmapMerge.merge(src.mojmaps.map(::parseTiny))
         val unified = CorrespondenceResolver.resolve(intermediary, yarn, mojmap)
         if (!src.officialIsMojmap || src.mojmaps.isNotEmpty()) return unified
         // An unobfuscated release that yarn covers: the `official` namespace of the yarn tiny holds
@@ -348,11 +337,7 @@ class GitCraftStore(
 
     // ---------------------------------------------------------------- helpers
 
-    private fun listNames(dir: Path): Set<String> =
-        if (dir.isDirectory()) Files.list(dir).use { it.map(Path::name).collect(Collectors.toSet()) } else emptySet()
-
-    private fun subdirNames(dir: Path): List<String> =
-        if (dir.isDirectory()) Files.list(dir).use { s -> s.filter { it.isDirectory() }.map(Path::name).collect(Collectors.toList()) } else emptyList()
+    private fun parseTiny(file: Path): ParsedMappings = TinyV2Parser.parse(files.read(file).inputStream().reader())
 
     private fun intermediaryVersionNames(): List<String> = intermediaryNames.mapNotNull { n ->
         when {

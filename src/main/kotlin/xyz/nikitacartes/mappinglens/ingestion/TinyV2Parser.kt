@@ -2,7 +2,7 @@ package xyz.nikitacartes.mappinglens.ingestion
 
 import net.fabricmc.mappingio.MappingReader
 import net.fabricmc.mappingio.tree.MemoryMappingTree
-import java.nio.file.Path
+import java.io.Reader
 
 /**
  * Parsed normalized mapping representation. All names are kept as-is from the file.
@@ -30,7 +30,7 @@ data class ParsedField(
 ) : HasNamesDescs
 
 object TinyV2Parser {
-    fun parse(file: Path): ParsedMappings {
+    fun parse(file: Reader): ParsedMappings {
         val tree = MemoryMappingTree()
         MappingReader.read(file, tree)
         val nsCount = 1 + tree.dstNamespaces.size

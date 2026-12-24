@@ -36,8 +36,8 @@ RUN git clone --depth 1 https://github.com/FabricMC/intermediary /opt/mappings/i
 
 COPY --from=mappinglens-build /src/build/libs/mappinglens-all.jar /opt/mappinglens/mappinglens.jar
 COPY docker/presets /opt/presets
-COPY docker/entrypoint.sh /opt/entrypoint.sh
-RUN sed -i 's/\r$//' /opt/entrypoint.sh && chmod +x /opt/entrypoint.sh
+COPY docker/entrypoint.sh docker/recommit.sh /opt/
+RUN sed -i 's/\r$//' /opt/*.sh && chmod +x /opt/*.sh
 
 # MappingLens reads every path from the environment; the config file only adds the version
 # filter for a scoped re-index.
@@ -55,6 +55,7 @@ ENV MAPPINGLENS_DB_PATH=/data/index/mappinglens.db \
     MAPPINGS="mojmap yarn" \
     ONLY_RELEASES=false \
     REFS=all \
+    KEEP_FILES_DAYS= \
     UPDATE_INTERVAL_SECONDS=3600 \
     PORT=8080 \
     GITCRAFT_JAVA_OPTS= \

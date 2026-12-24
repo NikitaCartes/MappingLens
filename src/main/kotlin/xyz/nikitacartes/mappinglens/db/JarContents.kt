@@ -5,7 +5,6 @@ import xyz.nikitacartes.mappinglens.config.lruCache
 import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.one
 import xyz.nikitacartes.mappinglens.service.ReferenceService
 import xyz.nikitacartes.mappinglens.service.Referrers
-import java.io.File
 
 /**
  * What the named jars declare and what they reference. It comes from the index, a class at a time, or
@@ -29,7 +28,7 @@ class JarContents(private val config: AppConfig, private val file: IndexFile) {
         private val namespace: String,
         private val decode: (ByteArray) -> T,
         private val scans: MutableMap<Pair<String, String>, Map<String, T>>,
-        private val scan: (File) -> Map<String, T>,
+        private val scan: (Jar) -> Map<String, T>,
     ) : AutoCloseable {
         private val index = file.index()
         private val kind = "$table-$namespace"
@@ -60,8 +59,8 @@ class JarContents(private val config: AppConfig, private val file: IndexFile) {
         private fun scanned(version: String): Map<String, T> {
             val key = version to namespace
             scans[key]?.let { return it }
-            val jar = config.sources.remappedJar(version, namespace)?.toFile() ?: return emptyMap()
-            return scan(jar).also { scans[key] = it }
+            val jar = config.sources.remappedJar(version, namespace) ?: return emptyMap()
+            return config.sources.open(jar).use(scan).also { scans[key] = it }
         }
 
         override fun close() {

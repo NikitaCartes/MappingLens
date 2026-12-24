@@ -1,8 +1,8 @@
 package xyz.nikitacartes.mappinglens.ingestion
 
+import xyz.nikitacartes.mappinglens.db.Jar
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.zip.ZipFile
 import kotlin.io.path.extension
 
 data class SourceFileInfo(
@@ -34,15 +34,8 @@ class SourceScanner(private val repoRoot: Path) {
     }
 
     companion object {
-        fun scanJar(sourceJar: Path): List<SourceFileInfo> {
-            if (!Files.isRegularFile(sourceJar)) return emptyList()
-            return ZipFile(sourceJar.toFile()).use { zip ->
-                zip.entries().asSequence()
-                    .filter { !it.isDirectory && it.name.endsWith(".java") }
-                    .map { entry -> sourceFile(entry.name, zip.getInputStream(entry).use { it.readBytes() }) }
-                    .toList()
-            }
-        }
+        fun scanJar(sourceJar: Jar): List<SourceFileInfo> =
+            sourceJar.names.filter { it.endsWith(".java") }.map { sourceFile(it, sourceJar.read(it)!!) }
 
         internal fun sourceFile(relativePath: String, content: ByteArray) = SourceFileInfo(
             relativePath = relativePath,

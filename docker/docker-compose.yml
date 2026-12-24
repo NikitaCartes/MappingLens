@@ -24,6 +24,11 @@ services:
       # "none". An uncovered version still answers, by scanning its named jar: 227 to 318ms against
       # 10us for a row.
       DECL: all
+      # The number of days that the files of GitCraft stay in the artifact store, for example "30". After
+      # that the packs beside the index hold what the server and the indexer read, and the files go away.
+      # The store of 542 versions then shrinks from 92 GB to the files of the last versions. An empty value
+      # keeps every file and makes no packs. Keep it empty when another program reads the same store.
+      KEEP_FILES_DAYS: ""
       # The mcmeta branches the resource explorer indexes. All four cost 2.1 GiB in one clone plus
       # 313 MiB of index; "diff registries" alone costs 1.2 GiB and drops the textures, the sounds
       # and the language files. An empty value leaves the feature off and clones nothing, and
@@ -56,7 +61,7 @@ services:
       #   /data/artifact-store  GitCraft artifact store (mappings, mc-versions, decompiled, ...)
       #   /data/repos/yarn      decompiled sources, yarn
       #   /data/repos/mojmap    decompiled sources, mojmap
-      #   /data/index           mappinglens-index.db and mappinglens-resources.db
+      #   /data/index           mappinglens-index.db, mappinglens-resources.db and the packs
       #   /data/mcmeta          clone of misode/mcmeta, when MCMETA_BRANCHES is set
       #   /data/state           update markers
       #   /data/gradle          gradle home for the GitCraft runs

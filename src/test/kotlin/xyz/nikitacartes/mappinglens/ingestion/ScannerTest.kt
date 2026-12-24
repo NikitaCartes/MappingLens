@@ -1,5 +1,6 @@
 package xyz.nikitacartes.mappinglens.ingestion
 
+import xyz.nikitacartes.mappinglens.db.ZipJar
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
@@ -74,7 +75,7 @@ class SourceScannerTest {
             output.closeEntry()
         }
 
-        val files = SourceScanner.scanJar(jar)
+        val files = ZipJar(jar).use(SourceScanner::scanJar)
 
         assertEquals(listOf("net/minecraft/block/Block.java"), files.map { it.relativePath })
         assertEquals(listOf("net/minecraft/block/Block"), files.map { it.classFqn })
@@ -127,7 +128,7 @@ class UnobfuscatedJarScannerTest {
             ).joinToString("\n") + "\n",
         )
 
-        val entry = UnobfuscatedJarScanner.scan(jar, TinyV2Parser.parse(tiny)).single()
+        val entry = ZipJar(jar).use { UnobfuscatedJarScanner.scan(it, TinyV2Parser.parse(Files.readString(tiny).reader())) }.single()
 
         assertEquals("net/minecraft/class_329", entry.intermediaryName)
         assertEquals(cls, entry.mojmapName)
@@ -152,7 +153,7 @@ class UnobfuscatedJarScannerTest {
             output.closeEntry()
         }
 
-        val entry = UnobfuscatedJarScanner.scan(jar).single()
+        val entry = ZipJar(jar).use { UnobfuscatedJarScanner.scan(it) }.single()
 
         assertEquals(cls, entry.mojmapName)
         assertNull(entry.intermediaryName)

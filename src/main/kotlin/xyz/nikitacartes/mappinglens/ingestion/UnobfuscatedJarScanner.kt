@@ -5,8 +5,7 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.FieldVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
-import java.nio.file.Path
-import java.util.zip.ZipFile
+import xyz.nikitacartes.mappinglens.db.Jar
 
 /**
  * Extracts class/method/field names directly from a deobfuscated Minecraft jar (Mojang's
@@ -18,22 +17,14 @@ import java.util.zip.ZipFile
  * only name what they know, which is why they decorate the scan instead of replacing it.
  */
 object UnobfuscatedJarScanner {
-    fun scan(jar: Path, intermediary: ParsedMappings? = null): List<UnifiedClassEntry> {
+    fun scan(jar: Jar, intermediary: ParsedMappings? = null): List<UnifiedClassEntry> {
         val names = intermediary?.let(::IntermediaryNames)
         val entries = ArrayList<UnifiedClassEntry>()
-        ZipFile(jar.toFile()).use { zip ->
-            val it = zip.entries()
-            while (it.hasMoreElements()) {
-                val e = it.nextElement()
-                if (e.isDirectory || !e.name.endsWith(".class")) continue
-                if (e.name == "module-info.class") continue
-                zip.getInputStream(e).use { stream ->
-                    val reader = ClassReader(stream)
-                    val collector = ClassCollector(names)
-                    reader.accept(collector, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
-                    collector.build()?.let(entries::add)
-                }
-            }
+        for (name in jar.names) {
+            if (!name.endsWith(".class") || name == "module-info.class") continue
+            val collector = ClassCollector(names)
+            ClassReader(jar.read(name)!!).accept(collector, ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES)
+            collector.build()?.let(entries::add)
         }
         return entries
     }

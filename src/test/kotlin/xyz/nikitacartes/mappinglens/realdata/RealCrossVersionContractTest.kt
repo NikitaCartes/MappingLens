@@ -1,5 +1,6 @@
 package xyz.nikitacartes.mappinglens.realdata
 
+import xyz.nikitacartes.mappinglens.db.ZipJar
 import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.RealDataTestConfig
@@ -87,9 +88,9 @@ class RealCrossVersionContractTest {
     }
 
     private fun resolveUnified(version: String): List<UnifiedClassEntry> {
-        val intermediary = TinyV2Parser.parse(RealDataTestConfig.intermediaryMappingFor(version))
-        val yarn = TinyV2Parser.parse(RealDataTestConfig.yarnMappingFor(version))
-        val mojmap = TinyV2Parser.parse(RealDataTestConfig.mojmapMappingFor(version))
+        val intermediary = TinyV2Parser.parse(Files.readString(RealDataTestConfig.intermediaryMappingFor(version)).reader())
+        val yarn = TinyV2Parser.parse(Files.readString(RealDataTestConfig.yarnMappingFor(version)).reader())
+        val mojmap = TinyV2Parser.parse(Files.readString(RealDataTestConfig.mojmapMappingFor(version)).reader())
         return CorrespondenceResolver.resolve(intermediary, yarn, mojmap)
     }
 
@@ -410,7 +411,7 @@ class RealCrossVersionContractTest {
                 .firstOrNull()
         } ?: error("Missing merged jar for $to under $jarDir")
 
-        val expectedObfText = java.util.zip.ZipFile(mergedJar.toFile()).use { JarAnalyzer.disassembleText(it, obf) }
+        val expectedObfText = ZipJar(mergedJar).use { JarAnalyzer.disassembleText(it, obf) }
             ?: error("ASM disassembly returned null for obf $obf in $mergedJar")
 
         // Obfuscated namespace: the API skips the remapper and must match byte-for-byte.

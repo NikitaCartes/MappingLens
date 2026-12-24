@@ -7,6 +7,8 @@ of Minecraft mappings (Yarn, Mojmap, Intermediary, Obfuscated).
 
 - **`index`**: the offline indexer. It is the only writer of the SQLite index.
 - **`index-resources`**: builds the optional resource index.
+- **`pack`**: copies the files of the store that the program reads into packs, which take a tenth of the
+  space. Optional.
 - **`serve`**: the stateless HTTP server (Ktor/Netty). It opens the index read-only.
 - **`frontend/`**: a browser explorer (React + Vite) over the REST API.
 
@@ -54,6 +56,7 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
     exits at startup when the index is missing.
     Source repositories are not needed at startup, but `diff`, `bytecode` and `source` read jars
     from `artifact-store` during the request.
+    A file that the store does not hold comes from the packs beside the index, see [Packs](#packs).
   - `/openapi.*` and `/docs` need the classpath resource `openapi/mappinglens-api.yaml`.
   - The resource explorer needs a clone of `misode/mcmeta` at `resources.repo` and its index
     (`mappinglens-resources.db`), built by `index-resources`. Without them the `/api/v1/resources`
@@ -64,6 +67,33 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
 > them. When the new server answers, delete `mappinglens.db`, `mappinglens-search.db`,
 > `mappinglens-sources.db`, `mappinglens-refs.db` and `mappinglens-decl.db`. Those files took 50 GB for
 > 555 versions.
+
+### Packs
+
+GitCraft needs the files of a version until the version is in the source repositories. After that only
+this program reads the files, and neighbor versions have most of their classes in common. `pack` copies them
+into two SQLite files beside the index:
+
+| File                      | Contents                                                                      | Read by           |
+|---------------------------|-------------------------------------------------------------------------------|-------------------|
+| `mappinglens-jars.db`     | Classes and sources of every version, and the signatures of the libraries     | `serve` and `index` |
+| `mappinglens-mappings.db` | The mapping files                                                             | `index`           |
+
+The packs hold equal files one time, whatever the number of the versions. The class files and the sources
+are the same byte for byte. The libraries lose the code of their methods, because `tokens` reads only
+the declarations. The packs do not hold the assets and the data of the jars, because the program does
+not read them.
+
+`pack` reads every copy again and compares it with the file. A difference is an error, and the file then
+stays out of the pack. `-delete-after=<days>` deletes the files of the store that are older than that and
+lie in a pack, and the files that nothing reads after the commit, such as `client.jar` and `server.jar`.
+Without the option, `pack` deletes nothing.
+
+The program looks for a file in the store first and in the packs second. A new yarn build thus replaces
+the packed one, and the next `pack` replaces the copy.
+
+> **Caution.** Do not use `-delete-after` when another program reads the same store. GitCraft downloads
+> and builds a deleted version again when a run names that version.
 
 ---
 
@@ -143,6 +173,9 @@ and a cache-headers plugin for successful `/api/v1` responses.
 #     `-fts=content` skips the translation index, `-fts=none` skips both.
 ./gradlew run --args="index-resources"
 
+# 1c. Pack the store (optional). `-delete-after=30` also deletes the files that are older than 30 days.
+./gradlew run --args="pack"
+
 # 2. Start the server. `serve` is the default when the first argument is absent or starts with '-'.
 ./gradlew run --args="serve"            # listens on :8080
 
@@ -154,7 +187,7 @@ npm run build                            # static bundle in dist/
 ```
 
 `main()` reads `args[0]` as the subcommand only when it does not start with `-`. Any token other
-than `index`, `index-resources` or `serve` prints usage and exits with code 2. `index` skips a version
+than `index`, `index-resources`, `pack` or `serve` prints usage and exits with code 2. `index` skips a version
 when it was read from the files that the store holds now, by name and size. A new yarn build, a new
 jar or a new intermediary file makes the next run read the version again. `index` exits with code
 1 when a version failed. The other versions are in the index then.
@@ -187,9 +220,9 @@ build context for both images is the project root, and volumes are declared in t
 |------------------------------------|-----------------------------------------------------------------|
 | `artifact-store/`                  | GitCraft's artifact store                                       |
 | `repos/yarn`, `repos/mojmap`       | Git repositories of decompiled source                           |
-| `index/mappinglens-index.db`       | SQLite index, with the index of the resources beside it        |
+| `index/mappinglens-index.db`       | SQLite index, with the index of the resources and the packs beside it |
 | `mcmeta/`                          | Clone of `misode/mcmeta`, unless `MCMETA_BRANCHES` is empty     |
-| `state/`                           | Update-cycle markers, including the store snapshot `store.files` |
+| `state/`                           | Update-cycle markers, including the store snapshot `store.files` and the list of the packed files `packed.files` |
 | `gradle/`                          | Gradle home for the GitCraft runs                               |
 
 `docker/entrypoint.sh` cycle, every `UPDATE_INTERVAL_SECONDS`:
@@ -198,15 +231,18 @@ build context for both images is the project root, and volumes are declared in t
 2. A new version in the Mojang manifest triggers the first preset `MAPPINGS` names. GitCraft builds
    everything missing from the store, which is also what fills an empty store.
 3. A published yarn build newer than the one in the store, or no yarn on disk, triggers the `yarn`
-   preset.
+   preset. For a newer build, GitCraft builds the files of that version alone, and `docker/recommit.sh`
+   gives the new sources to its commit. The later commits keep their files.
 4. Indexing, which is the only step that indexes, and which reads the store rather than a build's
    exit code. `state/store.files` holds the checksum of the program and the name and the size of every
    mapping file and jar. When the snapshot differs, a plain `index` reads the versions whose files
    changed. The snapshot is written only after success, so a version that failed is tried again in the
    next cycle.
 5. The resource explorer, unless `MCMETA_BRANCHES` is empty. A branch tip that moved, or an update of
-   the image, rebuilds `index/mappinglens-resources.db` in full.
+   the image, rebuilds `index/mappinglens-resources.db` in full and puts the clone into one git pack.
 6. A change in either index restarts `serve`, once per cycle.
+7. When `KEEP_FILES_DAYS` is set, `pack` runs after a change of the store, and else one time a day. A packed
+   file counts as a file of the store in `state/store.files`, so a deletion starts no `index` run.
 
 `serve` runs in a loop of its own, which starts it again 5 seconds after it exits. An
 `OutOfMemoryError` ends the process, because a server without memory keeps its port open and answers
@@ -227,6 +263,7 @@ of unbuildable versions has not changed, the GitCraft run is skipped.
 | `ONLY_RELEASES`           | `false`                            | Stable releases alone (GitCraft `--only-stable`)                 |
 | `REFS`                    | `all`                              | Prebuilt references: `all`, `releases` or `none`                 |
 | `DECL`                    | `all`                              | Prebuilt declarations: `all`, `releases` or `none`               |
+| `KEEP_FILES_DAYS`         | none                               | Days that the files of GitCraft stay in the store after they are [packed](#packs); empty keeps every file and makes no packs |
 | `MCMETA_BRANCHES`         | `assets diff registries atlas`     | mcmeta branches; empty turns the resource explorer off           |
 | `MCMETA_FTS`              | `all`                              | Resource full-text tables: `all`, `content` or `none`            |
 | `MCMETA_URL`              | `https://github.com/misode/mcmeta` | Where the clone comes from                                       |

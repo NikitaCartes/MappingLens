@@ -26,15 +26,20 @@ import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.OLD
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.PLAIN
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.SNAPSHOT
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.SPINS
+import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.db.IndexWriter
 import xyz.nikitacartes.mappinglens.db.JarContents
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.ingestion.ResourceIndexer
+import xyz.nikitacartes.mappinglens.ingestion.StorePacker
 import xyz.nikitacartes.mappinglens.service.VersionService
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import kotlin.io.path.exists
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.name
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -345,6 +350,63 @@ class SyntheticPipelineTest {
         val (stamps, version) = IndexWriter(path).use { writer -> writer.stamps("refs-yarn") to writer.versions().single { it.versionId == NEW }.id }
         assertTrue(stamps.getValue(version)!!.contains("build3"))
         assertTrue(stamps.values.none { it == null })
+    }
+
+    @Test
+    fun `the packs answer like the files that they replace`() {
+        val own = SyntheticStore(tmp.resolve("packed")).create()
+        val artifacts = Path.of(own.config.sources.artifactStore)
+        fun config() = own.config.copy(sources = own.config.sources.copy())
+        fun jarsAndMappings() = Files.walk(artifacts).use { all -> all.filter { it.isRegularFile() && !it.name.endsWith(".json") }.toList() }
+        fun answers(entity: String = "Mob", config: AppConfig = config()): List<String> {
+            val answers = ArrayList<String>()
+            testApplication {
+                application { module(config, includeDocs = false) }
+                for (version in listOf(OLD, NEW, PLAIN)) for (path in listOf("source", "bytecode", "tokens")) {
+                    for (namespace in listOf("mojmap", "yarn", "intermediary", "obfuscated")) {
+                        val living = if (namespace == "yarn") "net/minecraft/entity/LivingEntity" else "net/minecraft/world/entity/LivingEntity"
+                        val name = mapOf("intermediary" to "net/minecraft/class_3", "obfuscated" to "b")[namespace] ?: living
+                        answers += api("$path/$version/$name", "namespace" to namespace).bodyAsText()
+                    }
+                }
+                answers += api("bodyhash", "q" to "net/minecraft/world/entity/Entity:tick", "from" to OLD, "to" to PLAIN).bodyAsText()
+                answers += api("diff/patch", "from" to OLD, "to" to NEW, "namespace" to "yarn").bodyAsText()
+                answers += api("search", "q" to entity, "version" to NEW).bodyAsText()
+                val target = """{"id":"t","owner":"net/minecraft/world/entity/Mob","method":"tick"}"""
+                answers += send("validate?from=$OLD&to=$PLAIN", """{"namespace":"mojmap","targets":[$target]}""").bodyAsText()
+            }
+            return answers
+        }
+        // The token service keeps its jars open, and Windows does not delete an open file.
+        fun answersOfCopy(name: String, entity: String): List<String> {
+            tmp.resolve("packed").toFile().copyRecursively(tmp.resolve(name).toFile())
+            return answers(entity, SyntheticStore(tmp.resolve(name)).config)
+        }
+        ingest(own)
+        val before = answersOfCopy("unpacked", "Mob")
+        assertTrue(before.count { "ALOAD" in it } >= 8, "the classes are read in every namespace: " + before.map { it.take(90) })
+
+        val list = tmp.resolve("packed/files.txt")
+        assertEquals(emptyList(), StorePacker(config()).run(deleteAfter = null, list = list))
+        assertEquals(jarsAndMappings().size, Files.readAllLines(list).size, "every file is in a pack")
+        assertEquals(emptyList(), StorePacker(config()).run(deleteAfter = Duration.ZERO, list = null))
+        assertEquals(emptyList(), jarsAndMappings())
+        assertEquals(before, answers())
+
+        val config = config().copy(databasePath = own.config.databasePath)
+        assertEquals(emptyList(), IngestPipeline(config).run(references = "all"))
+        assertEquals(before, answers(), "the index knows the files by the names and the sizes in the pack")
+        IngestPipeline(config).run(force = true, references = "all")
+        assertEquals(before, answers(), "a new index reads the packs")
+
+        own.rebuildYarn(NEW, 2, "MobEntity" to "RoamingEntity")
+        ingest(own)
+        val rebuilt = answersOfCopy("rebuilt-yarn", "Roaming")
+        assertTrue("RoamingEntity" in rebuilt[rebuilt.size - 2])
+        StorePacker(config()).run(deleteAfter = Duration.ZERO, list = list)
+        assertEquals(rebuilt, answers("Roaming"))
+        val names = Files.readAllLines(list).map { it.substringAfterLast('/') }
+        assertEquals(1, names.count { it.startsWith("$NEW-yarn-build.") }, "the new build replaces the old one")
     }
 
     @Test

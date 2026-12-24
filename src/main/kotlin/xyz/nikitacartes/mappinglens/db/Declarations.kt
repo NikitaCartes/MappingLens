@@ -5,8 +5,6 @@ import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.FieldVisitor
 import org.objectweb.asm.MethodVisitor
 import org.objectweb.asm.Opcodes
-import java.io.File
-import java.util.zip.ZipFile
 
 /** One class of a named jar, in the names of that jar. */
 data class ClassDecl(
@@ -35,21 +33,16 @@ object Declarations {
      * Only the class header and the member declarations are parsed, so the scan is a fraction of a
      * full read: `SKIP_CODE` leaves the method bodies, which are the bulk of a class file, unread.
      */
-    fun scan(jar: File): Map<String, ClassDecl> {
+    fun scan(jar: Jar): Map<String, ClassDecl> {
         val access = LinkedHashMap<String, Int>()
         val supertypes = HashMap<String, List<String>>()
         val members = HashMap<String, MutableList<String>>()
-        ZipFile(jar).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                if (entry.isDirectory || !entry.name.endsWith(".class")) continue
-                val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                ClassReader(bytes).accept(
-                    collector(access, supertypes, members),
-                    ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES,
-                )
-            }
+        for (name in jar.names) {
+            if (!name.endsWith(".class")) continue
+            ClassReader(jar.read(name)!!).accept(
+                collector(access, supertypes, members),
+                ClassReader.SKIP_CODE or ClassReader.SKIP_DEBUG or ClassReader.SKIP_FRAMES,
+            )
         }
         val subtypes = HashMap<String, MutableList<String>>()
         for ((name, parents) in supertypes) {

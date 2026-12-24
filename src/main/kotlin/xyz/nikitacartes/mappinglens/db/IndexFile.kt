@@ -11,7 +11,6 @@ import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.locks.ReentrantLock
-import kotlin.io.path.name
 
 /**
  * The index on disk: one SQLite file with everything but the resource explorer.
@@ -100,9 +99,6 @@ class IndexFile private constructor(internal val file: Path) : AutoCloseable {
             require(Files.exists(file)) { "Index not found at $file. Build it first with: mappinglens index" }
             return IndexFile(file)
         }
-
-        /** The identity of [jar]. GitCraft puts the ids of the inputs in the name, and a copy keeps both. */
-        fun stamp(jar: Path): String = "${jar.name}|${Files.size(jar)}"
 
         internal fun open(file: Path, writable: Boolean): Connection =
             DriverManager.getConnection("jdbc:sqlite:${file.toString().replace('\\', '/')}").apply {

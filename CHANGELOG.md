@@ -3,6 +3,25 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [15.0]
+
+The indexes are the same, so no reindex is needed. Nothing changes until `KEEP_FILES_DAYS` is set.
+
+### Added
+- The `pack` command copies what the program reads out of the artifact store into two files beside the
+  index: `mappinglens-jars.db` and `mappinglens-mappings.db`. The packs hold equal files of different
+  versions one time. The server and the indexer read a file from the packs when the store does not hold it.
+  The answers are the same.
+- `pack -delete-after=<days>` deletes the files of the store that are older than that. A file goes away
+  only after `pack` read its copy back and found no difference.
+- The container does both when `KEEP_FILES_DAYS` is set. The default keeps every file and makes no packs.
+
+### Changed
+- When a version gets a new yarn build, GitCraft builds that version alone. Before, GitCraft built and
+  committed every later version again. The commits of the yarn repository get the same ids as before.
+- The container puts the clone of mcmeta into one git pack after an update. The clone shrinks from 3.6 GB
+  to 2.2 GB.
+
 ## [14.3]
 
 An update of the image builds the resource index again, so no step is needed.

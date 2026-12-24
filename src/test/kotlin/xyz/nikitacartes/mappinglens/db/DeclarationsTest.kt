@@ -66,7 +66,7 @@ class DeclarationsTest {
 
     @Test
     fun `scan reads the header, the members and the subtype edges`(@TempDir tmp: Path) {
-        val classes = Declarations.scan(jarOf(tmp).toFile())
+        val classes = ZipJar(jarOf(tmp)).use(Declarations::scan)
 
         assertEquals(setOf("A", "I", "B", "C"), classes.keys)
         val b = classes.getValue("B")
@@ -91,7 +91,7 @@ class DeclarationsTest {
     @Test
     fun `a stored class comes back as it was scanned`(@TempDir tmp: Path) {
         // `<init>` opens with a character that the text must not read as a prefix.
-        val stored = Declarations.scan(jarOf(tmp).toFile()) + mapOf(
+        val stored = ZipJar(jarOf(tmp)).use(Declarations::scan) + mapOf(
             "Bare" to ClassDecl(access = 0, supertypes = emptyList(), subtypes = emptyList(), members = emptyList()),
             "Init" to ClassDecl(0, listOf("A"), listOf("C"), listOf("<init>:()V", "<clinit>:()V")),
         )
@@ -172,7 +172,7 @@ class DeclarationsTest {
     /** Contents that come from an index, which holds the whole jar. */
     private fun withIndex(tmp: Path): JarContents {
         val db = Fixtures.newDb(tmp)
-        write(db, Declarations.scan(jarOf(tmp).toFile()))
+        write(db, ZipJar(jarOf(tmp)).use(Declarations::scan))
         return JarContents(configFor(tmp), db)
     }
 

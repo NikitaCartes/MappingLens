@@ -37,7 +37,7 @@ class TinyV2ParserTest {
                 "\tf\tLgs;\tj\tfield_10651\tSTATE_IDS\n"
         }
         val file = writeTiny(tmp, tiny)
-        val parsed = TinyV2Parser.parse(file)
+        val parsed = TinyV2Parser.parse(Files.readString(file).reader())
 
         assertEquals(listOf("official", "intermediary", "named"), parsed.namespaces)
         assertEquals(1, parsed.classes.size)
@@ -64,7 +64,7 @@ class TinyV2ParserTest {
             "METHOD\ta\t()V\tb\tmethod_100\n" +
             "FIELD\ta\t[F\tc\tfield_5656\n"
         val file = writeTiny(tmp, tiny)
-        val parsed = TinyV2Parser.parse(file)
+        val parsed = TinyV2Parser.parse(Files.readString(file).reader())
 
         assertEquals(listOf("official", "intermediary"), parsed.namespaces)
         val cls = parsed.classes.single()
@@ -83,7 +83,7 @@ class TinyV2ParserTest {
             "c\tdnv\tnet/minecraft/world/level/block/Block\n" +
             "\tm\t()Ldpb;\tn\tdefaultBlockState\n"
         val file = writeTiny(tmp, tiny)
-        val parsed = TinyV2Parser.parse(file)
+        val parsed = TinyV2Parser.parse(Files.readString(file).reader())
         assertEquals(listOf("official", "named"), parsed.namespaces)
         val cls = parsed.classes.single()
         assertEquals("dnv", cls.names[0])

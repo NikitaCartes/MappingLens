@@ -8,7 +8,8 @@
 #   3. Yarn missing or older than the published build -> build yarn.
 #   4. Index what the artifact store gained or changed since the last successful index. An update of
 #      the image counts as a change, because a new indexer can read more from the same files.
-#   5. Restart serve if the index changed, then sleep.
+#   5. Restart serve if the index changed.
+#   6. Pack the store and delete its old files, when KEEP_FILES_DAYS is set. Then sleep.
 #
 # Steps 2 and 3 only build. Step 4 is the only step that indexes, and it compares the store against
 # a snapshot on disk rather than reading the exit code of a build, so a container restart between a
@@ -72,6 +73,16 @@ case "$DECL" in
 	all | releases | none) ;;
 	*) log "DECL must be all, releases or none, but is '$DECL'"; exit 1 ;;
 esac
+
+# KEEP_FILES_DAYS is the number of days that the files of GitCraft stay in the artifact store. After
+# that the packs beside the index hold what the program reads, and the files go away. An empty value
+# keeps every file and makes no packs.
+KEEP_FILES_DAYS=${KEEP_FILES_DAYS:-}
+case "$KEEP_FILES_DAYS" in
+	*[!0-9]*) log "KEEP_FILES_DAYS must be a number of days or empty, but is '$KEEP_FILES_DAYS'"; exit 1 ;;
+esac
+# The names and the sizes of the packed files, in the format of store_state.
+PACKED=$STATE/packed.files
 
 # MCMETA_BRANCHES names the mcmeta branches the resource explorer indexes, separated by a space or
 # a comma. All four are the default, and an empty value turns the feature off. The default is
@@ -184,13 +195,17 @@ reindex() { run java $INDEX_JAVA_OPTS -jar "$JAR" index -config="$CONF" -refs="$
 JAR_SUM=$(sha1sum "$JAR" | cut -d' ' -f1)
 
 # Everything a plain run depends on: the program, and the name and the size of the mappings and the
-# jars. The listing takes a few seconds, against the start of a JVM in every cycle.
+# jars. The listing takes a few seconds, against the start of a JVM in every cycle. A file that lies in
+# a pack counts like a file on the disk, so the deletion of a packed file is not a change.
 store_state() {
 	echo "$JAR_SUM"
-	find -H "$MAPPINGLENS_ARTIFACT_STORE/mappings" "$MAPPINGLENS_ARTIFACT_STORE/mc-versions" \
-		"$MAPPINGLENS_ARTIFACT_STORE/decompiled" "$MAPPINGLENS_ARTIFACT_STORE/remapped-mc" \
-		"$MAPPINGLENS_INTERMEDIARY" "$MAPPINGLENS_UNOBFUSCATED_INTERMEDIARY" \
-		-type f \( -name '*.tiny' -o -name '*.jar' \) -printf '%p %s\n' 2>/dev/null | sort
+	{
+		cat "$PACKED" 2>/dev/null
+		find -H "$MAPPINGLENS_ARTIFACT_STORE/mappings" "$MAPPINGLENS_ARTIFACT_STORE/mc-versions" \
+			"$MAPPINGLENS_ARTIFACT_STORE/decompiled" "$MAPPINGLENS_ARTIFACT_STORE/remapped-mc" \
+			"$MAPPINGLENS_INTERMEDIARY" "$MAPPINGLENS_UNOBFUSCATED_INTERMEDIARY" \
+			-type f \( -name '*.tiny' -o -name '*.jar' \) -printf '%p %s\n' 2>/dev/null
+	} | sort -u
 }
 
 # The only step that indexes. A build writes files into the store, and this compares the store
@@ -214,6 +229,26 @@ sync_index() {
 	fi
 	# The versions that did not fail are in the index, so serve restarts either way.
 	return 0
+}
+
+# Copies the files of GitCraft into the packs and deletes the old ones. Runs after a change of the store,
+# and else one time a day, because the files grow old without a change.
+pack_store() {
+	[ -n "$KEEP_FILES_DAYS" ] || return
+	today=$(date +%F)
+	[ "$1" = changed ] || [ "$(cat "$STATE/packed.day" 2>/dev/null)" != "$today" ] || return
+
+	store_state > /tmp/store.now
+	synced=false
+	cmp -s "$STATE/store.files" /tmp/store.now && synced=true
+	log "packing the store, files older than $KEEP_FILES_DAYS days go away"
+	if run java $INDEX_JAVA_OPTS -jar "$JAR" pack -config="$CONF" -delete-after="$KEEP_FILES_DAYS" -list="$PACKED"; then
+		printf '%s\n' "$today" > "$STATE/packed.day"
+	else
+		log "pack run incomplete, retrying next cycle"
+	fi
+	# What differs now are files that no index reads.
+	[ "$synced" = true ] && store_state > "$STATE/store.files"
 }
 
 # The resource explorer, which reads a clone of misode/mcmeta. MCMETA_BRANCHES names the branches
@@ -242,6 +277,10 @@ sync_resources() {
 	} | sha1sum | cut -d' ' -f1)
 	[ "$tips" = "$(cat "$STATE/mcmeta.tips" 2>/dev/null)" ] && return 1
 
+	# Every fetch adds a pack, and the packs of two branches hold many files twice. One pack takes 2.2 GB
+	# where the first clone and 17 fetches took 3.6 GB. The repack takes half a minute.
+	run git -C "$MAPPINGLENS_MCMETA_REPO" repack -a -d -q || log "mcmeta repack failed"
+
 	log "mcmeta or the image changed, rebuilding the resource index"
 	run java $INDEX_JAVA_OPTS -jar "$JAR" index-resources -config="$CONF" -fts="$MCMETA_FTS" || return 1
 	printf '%s\n' "$tips" > "$STATE/mcmeta.tips"
@@ -266,8 +305,10 @@ yarn_upstream() {
 # The yarn build each version was built from, taken from the artifact store file names. This is the
 # same choice the indexer makes, which takes the highest build of a version.
 yarn_local() {
-	ls "$MAPPINGLENS_ARTIFACT_STORE/mappings" 2>/dev/null \
-		| sed -n 's/^\(.*\)-yarn-build\.\([0-9]*\)\.tiny$/\1\t\2/p' \
+	{
+		ls "$MAPPINGLENS_ARTIFACT_STORE/mappings" 2>/dev/null
+		sed -n 's/^.*\/mappings\/\(.*\) [0-9]*$/\1/p' "$PACKED" 2>/dev/null
+	} | sed -n 's/^\(.*\)-yarn-build\.\([0-9]*\)\.tiny$/\1\t\2/p' \
 		| awk -F'\t' '{ if ($2 + 0 > b[$1]) b[$1] = $2 + 0 } END { for (v in b) print v "\t" b[v] }' | sort
 }
 
@@ -293,8 +334,42 @@ check_minecraft() {
 	fi
 }
 
+# Builds new yarn for versions that the yarn repository already holds. GitCraft would build and commit
+# every later version again, from files that the store does not keep. So GitCraft builds the files of
+# these versions alone, and recommit.sh writes them into the repository. The list stays on the disk until
+# the commits are written, so a stop of the container between the two loses nothing.
+rebuild_yarn() {
+	printf '%s\n' "$1" | grep -v ' ' > "$STATE/yarn.stale"
+	stale_list=$(paste -sd, "$STATE/yarn.stale")
+	run_gitcraft yarn --no-repo --only-version="$stale_list" --refresh-only-version="$stale_list"
+	recommit_yarn
+}
+
+recommit_yarn() {
+	[ -f "$STATE/yarn.stale" ] || return
+	rm -rf /tmp/recommit
+	mkdir /tmp/recommit
+	while read -r version; do
+		# A version that GitCraft failed to build has no jar that is newer than the list.
+		source_jar=$(find "$MAPPINGLENS_ARTIFACT_STORE/decompiled/$version" -name 'merged-map_yarn*.jar' -newer "$STATE/yarn.stale" 2>/dev/null)
+		[ -n "$source_jar" ] || { log "no new yarn sources for $version"; continue; }
+		mkdir -p "/tmp/recommit/$version/minecraft/src"
+		(cd "/tmp/recommit/$version/minecraft/src" && jar xf "$source_jar") || {
+			log "cannot read $source_jar"
+			rm -rf "/tmp/recommit/$version"
+		}
+	done < "$STATE/yarn.stale"
+	if /opt/recommit.sh "$MAPPINGLENS_YARN_REPO" /tmp/recommit; then
+		rm "$STATE/yarn.stale"
+	else
+		log "the new yarn sources are not in the repository, retrying next cycle"
+	fi
+	rm -rf /tmp/recommit
+}
+
 check_yarn() {
 	has_mapping yarn || return
+	recommit_yarn
 	yarn_upstream > /tmp/yarn.upstream
 	if [ ! -s /tmp/yarn.upstream ]; then
 		log "yarn metadata unavailable"
@@ -336,13 +411,8 @@ check_yarn() {
 	fi
 
 	log "yarn to build: $(printf '%s' "$pending" | paste -sd' ' -)"
-	refresh=
-	if [ -n "$stale" ]; then
-		# Rebuilding a version rewrites it and every later commit in the yarn repository. The list
-		# holds no spaces, so leaving it unquoted below splits it into one option.
-		refresh="--refresh-only-version=$(printf '%s' "$stale" | grep -v ' ' | paste -sd, -)"
-	fi
-	run_gitcraft yarn $refresh
+	printf '%s' "$stale" | grep -qv ' ' && rebuild_yarn "$stale"
+	[ -n "$missing" ] && run_gitcraft yarn
 	printf '%s\n' "$pending" > "$STATE/yarn.pending"
 	printf '%s\n' "$fingerprint" > "$STATE/checkouts"
 	# What the run produced is not read here. A version whose mappings are still unpublished writes
@@ -360,7 +430,8 @@ cycle() {
 
 	# Both indexes are synced before any restart, so a cycle that changes both restarts once.
 	restart_needed=false
-	sync_index && restart_needed=true
+	store=unchanged
+	sync_index && restart_needed=true && store=changed
 	sync_resources && restart_needed=true
 
 	if [ "$restart_needed" = true ]; then
@@ -369,6 +440,7 @@ cycle() {
 		serve_pid=
 		serve_start
 	fi
+	pack_store "$store"
 }
 
 mkdir -p "$STATE" /data/config /data/index /data/repos "$MAPPINGLENS_ARTIFACT_STORE"

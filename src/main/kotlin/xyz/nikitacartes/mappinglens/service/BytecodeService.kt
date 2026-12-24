@@ -9,11 +9,8 @@ import xyz.nikitacartes.mappinglens.model.BlameResponse
 import xyz.nikitacartes.mappinglens.model.BytecodeResponse
 import xyz.nikitacartes.mappinglens.model.SourceResponse
 import java.nio.file.Files
-import java.nio.file.Path
 import java.nio.file.Paths
 import kotlin.io.path.exists
-import kotlin.io.path.isDirectory
-import kotlin.io.path.name
 import org.objectweb.asm.commons.Remapper
 
 class BytecodeService(private val config: AppConfig, private val file: IndexFile) {
@@ -37,7 +34,7 @@ class BytecodeService(private val config: AppConfig, private val file: IndexFile
             }
         }
         val obfName = resolveObfName(versionId, className, namespace) ?: return null
-        val jar = locateJar(versionId) ?: return null
+        val jar = config.sources.officialJar(versionId) ?: return null
         val remapper = bytecodeRemapper(versionId, namespace)
         val text = config.sources.open(jar).use { JarAnalyzer.disassembleText(it, obfName, remapper) } ?: return null
         return BytecodeResponse(versionId, className, text)
@@ -116,10 +113,7 @@ class BytecodeService(private val config: AppConfig, private val file: IndexFile
 
     private fun readSourceFromArtifactStore(versionId: String, mappingType: String, relativePath: String): String? {
         val sourceJar = config.sources.decompiledSourceJar(versionId, mappingType) ?: return null
-        return config.sources.open(sourceJar).use { zip ->
-            val entry = zip.getEntry(relativePath) ?: return null
-            zip.getInputStream(entry).bufferedReader().use { it.readText() }
-        }
+        return config.sources.open(sourceJar).use { it.read(relativePath)?.decodeToString() }
     }
 
     private fun resolveSourceClassName(versionId: String, className: String, fromNamespace: String, toMappingType: String): String? {
@@ -170,18 +164,5 @@ class BytecodeService(private val config: AppConfig, private val file: IndexFile
             }
         }
         return BytecodeNameMaps(classes, methods, fields)
-    }
-
-    private fun locateJar(versionId: String): Path? {
-        val jarsDir = config.sources.minecraftJarsPath()
-        val versionDir = jarsDir.resolve(versionId)
-        if (!versionDir.exists() || !versionDir.isDirectory()) return null
-        val candidates = Files.list(versionDir).use { stream ->
-            stream.filter { p -> p.name.endsWith(".jar") }.toList()
-        }
-        // Prefer "merged-*.jar", then "client-*.jar"
-        return candidates.firstOrNull { it.name.startsWith("merged-") }
-            ?: candidates.firstOrNull { it.name.startsWith("client") }
-            ?: candidates.firstOrNull()
     }
 }
