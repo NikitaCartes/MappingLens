@@ -55,6 +55,7 @@ ENV MAPPINGLENS_DB_PATH=/data/index/mappinglens.db \
     ONLY_RELEASES=false \
     REFS=all \
     KEEP_FILES_DAYS= \
+    SERVE=true \
     UPDATE_INTERVAL_SECONDS=3600 \
     PORT=8080 \
     GITCRAFT_JAVA_OPTS= \

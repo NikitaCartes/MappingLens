@@ -8,6 +8,7 @@ of Minecraft mappings (Yarn, Mojmap, Intermediary, Obfuscated).
 - **`index`**: the offline indexer. It is the only writer of the SQLite index.
 - **`index-resources`**: builds the optional resource index.
 - **`pack`**: copies the files of the store that the program reads into two small files. Optional.
+- **`export`**: copies everything that `serve` reads into one folder, see [Two servers](#two-servers).
 - **`serve`**: the HTTP server (Ktor/Netty). It opens the index read-only.
 - **`frontend/`**: a browser explorer (React + Vite) over the REST API.
 
@@ -141,6 +142,9 @@ absent.
 # 1c. Pack the store (optional). `-delete-after=30` also deletes the files that are older than 30 days.
 ./gradlew run --args="pack"
 
+# 1d. Copy what the server reads into a folder for a second server (optional).
+./gradlew run --args="export -to=data/export"
+
 # 2. Start the server. `serve` is the default when the first argument is absent or starts with '-'.
 ./gradlew run --args="serve"            # listens on :8080
 
@@ -248,6 +252,7 @@ the first run.
 | `MAPPINGLENS_*`           | paths under `/data`                | Same variables as outside the container                          |
 | `GITCRAFT_JAVA_OPTS`      | none                               | JVM options for the GitCraft run                                 |
 | `INDEX_JAVA_OPTS`         | none                               | JVM options for `index`                                          |
+| `SERVE`                   | `true`                             | `false` builds the data and starts no server, see [Two servers](#two-servers) |
 | `SERVE_MEMORY`            | `8g`                               | Heap of `serve`, at least `1g`                                   |
 | `SERVE_JAVA_OPTS`         | none                               | More JVM options for `serve`                                     |
 
@@ -257,6 +262,50 @@ takes the last commit of that branch.
 > On an empty volume, the first run builds every version from nothing and takes days, and `serve`
 > starts only once an index exists. An existing artifact store at `/data/artifact-store` makes that first
 > build unnecessary.
+
+### Two servers
+
+One computer can build the data, and another one can answer the requests. The second one needs
+4.3 GB of disk for 555 versions, 2 GB of memory, no GitCraft and no internet connection. The two have no
+connection to each other: the second one runs from a copy of a folder.
+
+1. On the first computer, export the data. The run takes about 15 minutes the first time and about one
+   minute later. A server can answer meanwhile.
+
+   ```sh
+   docker compose -f docker/docker-compose.yml exec mappinglens \
+       java -jar /opt/mappinglens/mappinglens.jar export -config=/data/config/application.conf -to=/data/export
+   ```
+
+2. Copy the folder to the second computer, for example with rsync. rsync sends only what changed.
+
+   ```sh
+   rsync -a --delete /path/to/data/export/ user@second:/path/to/export/
+   ```
+
+3. On the second computer, set the path in `docker/docker-compose.serve.yml`. Then start the server. After
+   a later copy, run the same command with `restart mappinglens` in place of `up -d --build`.
+
+   ```sh
+   docker compose -f docker/docker-compose.serve.yml up -d --build
+   ```
+
+| Folder of the export               | Contents                                                      |
+|------------------------------------|---------------------------------------------------------------|
+| `index/mappinglens-index.db`       | The index                                                     |
+| `index/mappinglens-resources.db`   | The index of the resources                                    |
+| `index/mappinglens-jars.db`        | The [pack](#packs) with the classes and the sources           |
+| `repos/yarn`, `repos/mojmap`       | Bare git repositories of the sources, which `blame` reads     |
+| `mcmeta/`                          | A bare clone of `misode/mcmeta` for the resource explorer     |
+
+The second server gives the same answers as the first one. Without `mcmeta/`, the resource explorer
+is off, and the other endpoints work. The mapping files and the artifact store stay on the first computer,
+because only the indexer reads them.
+
+A computer with 1 GB of memory is enough for a few clients when `SERVE_MEMORY` is `512m`.
+
+`export` packs the store before it copies, so `KEEP_FILES_DAYS` can stay empty. When the first computer
+answers no requests, set `SERVE` to `false` there.
 
 ---
 

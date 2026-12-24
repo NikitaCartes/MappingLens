@@ -5,6 +5,14 @@ Notable, externally-visible changes to the MappingLens API. Format follows
 
 From 13.9 on, an update needs manual steps only when its section has the part "Upgrading".
 
+## [Unreleased]
+
+### Added
+- The `export` command copies everything that `serve` reads into one folder. A second server runs from a
+  copy of the folder and needs neither GitCraft nor the artifact store.
+- `docker/docker-compose.serve.yml` and `docker/Dockerfile.serve` run the server alone, from that folder.
+- `SERVE=false` makes the first container build the data without a server.
+
 ## [16.8]
 
 ### Fixed

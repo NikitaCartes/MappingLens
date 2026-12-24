@@ -31,9 +31,12 @@ import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.PLAIN
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.SNAPSHOT
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.SPINS
 import xyz.nikitacartes.mappinglens.config.AppConfig
+import xyz.nikitacartes.mappinglens.config.ResourcesConfig
+import xyz.nikitacartes.mappinglens.config.SourcesConfig
 import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.db.IndexWriter
 import xyz.nikitacartes.mappinglens.db.JarContents
+import xyz.nikitacartes.mappinglens.ingestion.Exporter
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.ingestion.ResourceIndexer
 import xyz.nikitacartes.mappinglens.ingestion.StorePacker
@@ -522,6 +525,46 @@ class SyntheticPipelineTest {
         assertEquals(HttpStatusCode.NotFound, api("resources/versions").status)
         ResourceIndexer(own.config.resources.repo, own.config.databasePath, "all").run()
         assertEquals(HttpStatusCode.OK, api("resources/versions").status)
+    }
+
+    @Test
+    fun `a second server answers from the exported folder alone`() {
+        val own = SyntheticStore(tmp.resolve("exported")).create()
+        ingest(own)
+        ResourceIndexer(own.config.resources.repo, own.config.databasePath, "all").run()
+        val target = tmp.resolve("replica")
+        val replica = own.config.copy(
+            databasePath = target.resolve("index/mappinglens.db").toString(),
+            sources = SourcesConfig(
+                yarnRepo = target.resolve("repos/yarn").toString(), mojmapRepo = target.resolve("repos/mojmap").toString(),
+                intermediaryMappings = "", artifactStore = target.resolve("artifact-store").toString(),
+                packs = target.resolve("index/mappinglens.db").toString(),
+            ),
+            resources = ResourcesConfig(repo = target.resolve("mcmeta").toString()),
+        )
+        fun answers(config: AppConfig): List<String> {
+            val answers = ArrayList<String>()
+            testApplication {
+                application { module(config, includeDocs = false) }
+                for (path in listOf("source", "bytecode", "tokens", "blame", "hierarchy", "compare")) {
+                    answers += api("$path/$NEW/net/minecraft/world/entity/LivingEntity", "from" to "mojmap").bodyAsText()
+                }
+                answers += api("resources/versions").bodyAsText()
+                answers += api("diff/patch", "from" to OLD, "to" to NEW, "namespace" to "yarn").bodyAsText()
+            }
+            return answers
+        }
+        repeat(2) {
+            StorePacker(own.config).run(deleteAfter = null, list = null)
+            Exporter(own.config).run(target)
+            val expected = answers(own.config)
+            assertEquals(emptyList(), expected.filter { "\"error\"" in it })
+            assertEquals(expected, answers(replica))
+            // The second export takes over what a later run changed.
+            own.rebuildYarn(NEW, 2, "LivingEntity" to "BreathingEntity")
+            ingest(own)
+        }
+        assertEquals(setOf("index", "repos", "mcmeta"), Files.list(target).use { all -> all.map { it.name }.toList().toSet() })
     }
 
     @Test

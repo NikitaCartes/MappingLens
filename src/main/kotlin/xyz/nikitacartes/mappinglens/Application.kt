@@ -4,6 +4,7 @@ import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.RuntimeBootstrap
 import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.db.JarContents
+import xyz.nikitacartes.mappinglens.ingestion.Exporter
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.ingestion.ResourceIndexer
 import xyz.nikitacartes.mappinglens.ingestion.StorePacker
@@ -65,9 +66,10 @@ fun main(args: Array<String>) {
         "index" -> runIndex(rest, log)
         "index-resources" -> runIndexResources(rest, log)
         "pack" -> runPack(rest, log)
+        "export" -> runExport(rest, log)
         "serve" -> runServe(rest, log)
         else -> {
-            System.err.println("Unknown command '$command'. Usage: mappinglens [serve|index|index-resources|pack] [options]")
+            System.err.println("Unknown command '$command'. Usage: mappinglens [serve|index|index-resources|pack|export] [options]")
             exitProcess(2)
         }
     }
@@ -147,6 +149,26 @@ private fun runPack(args: Array<String>, log: Logger) {
         log.error("{} files are not in the packs, and they stay where they are: {}", failed.size, failed.joinToString())
         exitProcess(1)
     }
+}
+
+/**
+ * Offline: copy what `serve` reads into the folder `-to=<folder>`, for a server that builds nothing.
+ *
+ * The packs hold the classes and the sources there, so this fills them first.
+ */
+private fun runExport(args: Array<String>, log: Logger) {
+    val startup = RuntimeBootstrap.load(args)
+    val target = args.firstOrNull { it.trimStart('-').startsWith("to=") }?.substringAfter('=')
+    if (target.isNullOrBlank()) {
+        System.err.println("export needs a folder: -to=<folder>")
+        exitProcess(2)
+    }
+    val failed = StorePacker(startup.appConfig).run(deleteAfter = null, list = null)
+    if (failed.isNotEmpty()) {
+        log.error("{} files are not in the packs, so nothing is exported: {}", failed.size, failed.joinToString())
+        exitProcess(1)
+    }
+    Exporter(startup.appConfig).run(Paths.get(target).toAbsolutePath())
 }
 
 /** Online: start the stateless HTTP server over the prebuilt read-only index. */
@@ -235,7 +257,10 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
     }
 
     val index = IndexFile.open(appConfig.databasePath)
-    monitor.subscribe(ApplicationStopped) { index.close() }
+    monitor.subscribe(ApplicationStopped) {
+        index.close()
+        appConfig.sources.files.close()
+    }
     val jars = JarContents(appConfig, index)
     val versionService = VersionService(index)
     val searchService = SearchService(index, jars)

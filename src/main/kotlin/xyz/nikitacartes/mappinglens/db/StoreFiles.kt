@@ -30,7 +30,7 @@ class ZipJar(private val zip: ZipFile) : Jar {
  * The GitCraft store at [root]. GitCraft writes files to the disk, and the `pack` command moves them to
  * the packs. A path names the same file in both places, and the file on the disk comes first.
  */
-class StoreFiles(private val root: Path, private val packPaths: List<Path> = emptyList(), private val openJarLimit: Int = 128) {
+class StoreFiles(private val root: Path, private val packPaths: List<Path> = emptyList(), private val openJarLimit: Int = 128) : AutoCloseable {
     // The first run of the `pack` command can come while the server runs, so a missing pack is looked for again.
     private val opened = ConcurrentHashMap<Path, PackFile>()
     private val packs: List<PackFile>
@@ -106,6 +106,15 @@ class StoreFiles(private val root: Path, private val packPaths: List<Path> = emp
     }
 
     private fun packed(path: Path): Jar? = key(path)?.let { key -> packs.firstNotNullOfOrNull { it.open(key) } }
+
+    /** Closes the files that stay open between the requests. A later call opens them again. */
+    override fun close() {
+        packPaths.forEach { opened.remove(it)?.close() }
+        synchronized(openJars) {
+            openJars.values.forEach { it.close() }
+            openJars.clear()
+        }
+    }
 
     companion object {
         /** `mappinglens.db` gives `mappinglens-jars.db`, which holds everything that the server reads. */

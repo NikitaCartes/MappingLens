@@ -1,0 +1,29 @@
+# A server that builds nothing. It answers from a folder that `mappinglens export` made on another
+# computer, and it has no connection to that computer. See "Two servers" in SERVICE.md.
+name: mappinglens-serve
+
+services:
+  mappinglens:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.serve
+    ports:
+      - "8080:8080"
+    environment:
+      # The heap, at least 512m. More heap gives longer caches, because their entry limits follow it.
+      SERVE_MEMORY: 1g
+    volumes:
+      # The exported folder. The server writes nothing.
+      - /path/to/export:/data:ro
+    restart: unless-stopped
+
+  # The static bundle plus the nginx that proxies /api to the service above.
+  frontend:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - mappinglens
+    restart: unless-stopped

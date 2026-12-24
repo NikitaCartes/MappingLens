@@ -406,7 +406,7 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         val rootPath = Paths.get(if (mappingType == "mojmap") appConfig.sources.mojmapRepo else appConfig.sources.yarnRepo)
         if (!rootPath.exists()) return null
         val gitSource = GitSourceRepository(rootPath)
-        if (gitSource.isGitWorkTree()) return gitSource.read(versionId, relativePath)
+        if (gitSource.isGitRepository()) return gitSource.read(versionId, relativePath)
 
         val sourceRoot = GitSourceRepository.filesystemSourceRoot(rootPath) ?: return null
         val file = sourceRoot.resolve(GitSourceRepository.normalizeRelativePath(relativePath))

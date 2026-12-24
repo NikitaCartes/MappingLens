@@ -1,0 +1,41 @@
+# The server alone, for a computer that gets its data from `mappinglens export`. It holds neither
+# GitCraft nor the mapping checkouts. Build context is the MappingLens project root:
+#   docker build -f docker/Dockerfile.serve -t mappinglens-serve .
+
+FROM eclipse-temurin:21-jdk AS mappinglens-build
+WORKDIR /src
+COPY gradle ./gradle
+COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
+COPY src ./src
+# The checkout carries CRLF line endings, which /bin/sh refuses to run.
+RUN sed -i 's/\r$//' gradlew && chmod +x gradlew && ./gradlew --no-daemon buildFatJar
+
+# A Java with the modules that the server needs. The compiler resolves the names of /tokens against
+# these modules, so java.se has to be complete.
+FROM eclipse-temurin:25-jdk-alpine AS java
+RUN jlink --add-modules java.se,jdk.compiler,jdk.unsupported,jdk.zipfs,jdk.crypto.ec,jdk.jcmd \
+    --strip-debug --no-man-pages --no-header-files --output /java
+
+FROM alpine:3
+# git: the blame and the files of the resource explorer. The data can belong to another user.
+RUN apk add --no-cache git && git config --system --add safe.directory '*'
+COPY --from=java /java /opt/java
+COPY --from=mappinglens-build /src/build/libs/mappinglens-all.jar /opt/mappinglens/mappinglens.jar
+
+ENV PATH=/opt/java/bin:$PATH \
+    MAPPINGLENS_DB_PATH=/data/index/mappinglens.db \
+    MAPPINGLENS_ARTIFACT_STORE=/data/artifact-store \
+    MAPPINGLENS_YARN_REPO=/data/repos/yarn \
+    MAPPINGLENS_MOJMAP_REPO=/data/repos/mojmap \
+    MAPPINGLENS_MCMETA_REPO=/data/mcmeta \
+    PORT=8080 \
+    SERVE_MEMORY=1g \
+    SERVE_JAVA_OPTS=
+
+EXPOSE 8080
+USER 1000:1000
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s \
+    CMD wget -q -O /dev/null "http://localhost:${PORT}/health"
+# A server that ran out of memory keeps its port open and answers with errors, so it exits.
+CMD exec java -XX:+ExitOnOutOfMemoryError "-Xmx$SERVE_MEMORY" $SERVE_JAVA_OPTS \
+    -jar /opt/mappinglens/mappinglens.jar serve -config=/tmp/application.conf

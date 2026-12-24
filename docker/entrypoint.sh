@@ -75,6 +75,9 @@ case "$DECL" in
 	*) log "DECL must be all, releases or none, but is '$DECL'"; exit 1 ;;
 esac
 
+# SERVE is "false" on a computer that only builds the data for other servers. See `mappinglens export`.
+SERVE=${SERVE:-true}
+
 # KEEP_FILES_DAYS is the number of days that the files of GitCraft stay in the artifact store. After
 # that the packs beside the index hold what the program reads, and the files go away. An empty value
 # keeps every file and makes no packs.
@@ -120,6 +123,7 @@ shutdown() {
 trap shutdown INT TERM
 
 serve_start() {
+	[ "$SERVE" = "true" ] || return
 	if [ ! -f "$INDEX" ]; then
 		log "no index at $INDEX, serve starts after the first index build"
 		return

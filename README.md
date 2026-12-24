@@ -6,7 +6,7 @@ cross-version diffs, source and bytecode lookup, inheritance hierarchies, refere
 serves the game's resources — assets, the integrated datapack, registries and translations —
 and how each of them changed between versions.
 
-Five parts make up the project:
+Six parts make up the project:
 
 - **`index`**: offline indexer. Builds a SQLite index from a GitCraft artifact store and the
   Yarn/Mojmap source repositories.
@@ -14,6 +14,8 @@ Five parts make up the project:
   clone of [`misode/mcmeta`](https://github.com/misode/mcmeta). Optional.
 - **`pack`**: copies what the program reads out of the artifact store into two small files, so the
   store can shrink. Optional.
+- **`export`**: copies everything that `serve` reads into one folder, for a second server that builds
+  nothing. Optional.
 - **`serve`**: stateless HTTP server (Ktor). Opens the index read-only and answers the REST API.
 - **`frontend/`**: browser explorer (React + Vite) for the API, with a tab for each of the two.
 

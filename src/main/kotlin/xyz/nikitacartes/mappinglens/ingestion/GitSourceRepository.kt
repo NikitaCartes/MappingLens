@@ -18,10 +18,11 @@ import kotlin.io.path.isDirectory
 class GitSourceRepository(private val repoRoot: Path) {
     private val log = LoggerFactory.getLogger(GitSourceRepository::class.java)
 
-    fun isGitWorkTree(): Boolean = runGitText("rev-parse", "--is-inside-work-tree")?.trim() == "true"
+    /** The answer is "false" in a bare repository, which `export` makes, and an error outside of a repository. */
+    fun isGitRepository(): Boolean = runGitText("rev-parse", "--is-inside-work-tree") != null
 
     fun scan(versionId: String): List<SourceFileInfo>? {
-        if (isOption(versionId) || !isGitWorkTree()) return null
+        if (isOption(versionId) || !isGitRepository()) return null
         val entries = listSourceEntries(versionId) ?: return emptyList()
         val javaEntries = entries.filter { it.relativePath.endsWith(".java") }
         if (javaEntries.isEmpty()) return emptyList()

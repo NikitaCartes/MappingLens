@@ -56,7 +56,7 @@ class BytecodeService(private val config: AppConfig, private val file: IndexFile
         val rootPath = Paths.get(if (mappingType == "yarn") config.sources.yarnRepo else config.sources.mojmapRepo)
         if (!rootPath.exists()) return null
         val gitSource = GitSourceRepository(rootPath)
-        if (gitSource.isGitWorkTree()) return gitSource.read(versionId, relativePath)
+        if (gitSource.isGitRepository()) return gitSource.read(versionId, relativePath)
         val file = GitSourceRepository.filesystemSourceRoot(rootPath)?.resolve(relativePath) ?: return null
         return if (Files.isRegularFile(file)) Files.readString(file) else null
     }

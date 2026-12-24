@@ -29,6 +29,8 @@ services:
       # The store of 542 versions then shrinks from 92 GB to the files of the last versions. An empty value
       # keeps every file and makes no packs. Keep it empty when another program reads the same store.
       KEEP_FILES_DAYS: ""
+      # false on a computer that only builds the data, when another server answers the requests.
+      SERVE: "true"
       # The mcmeta branches the resource explorer indexes. All four cost 2.1 GiB in one clone plus
       # 301 MiB of index; "diff registries" alone costs 1.2 GiB and drops the textures, the sounds
       # and the language files. An empty value leaves the feature off and clones nothing, and
