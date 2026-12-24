@@ -1,9 +1,9 @@
 package xyz.nikitacartes.mappinglens.realdata
 
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.RealDataTestConfig
 import xyz.nikitacartes.mappinglens.config.AppConfig
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
 import xyz.nikitacartes.mappinglens.ingestion.CorrespondenceResolver
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.ingestion.JarAnalyzer
@@ -38,7 +38,6 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.Database
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
@@ -68,7 +67,7 @@ class RealCrossVersionContractTest {
     private val to = RealDataTestConfig.V_1_21_1
 
     private lateinit var tmp: Path
-    private lateinit var db: Database
+    private lateinit var db: IndexFile
     private lateinit var config: AppConfig
 
     private lateinit var unifiedFrom: List<UnifiedClassEntry>
@@ -79,7 +78,7 @@ class RealCrossVersionContractTest {
         RealDataTestConfig.assumeAvailable()
         tmp = Files.createTempDirectory("ml-cross-version-")
         val dbPath = tmp.resolve("ml.db")
-        db = DatabaseFactory.init(dbPath.toString())
+        db = Fixtures.openDb(dbPath.toString())
         config = RealDataTestConfig.appConfig(dbPath, initialVersions = listOf(from, to))
         IngestPipeline(config).run()
 
@@ -99,8 +98,8 @@ class RealCrossVersionContractTest {
         val versionService = VersionService(db)
         routing {
             versionRoutes(versionService)
-            translationRoutes(TranslationService(db, versionService))
-            searchRoutes(SearchService(db, versionService, Fixtures.dbPath(db)), versionService, config)
+            translationRoutes(TranslationService(db))
+            searchRoutes(SearchService(db, Fixtures.jars(config)), versionService, config)
             diffRoutes(DiffService(db), VersionService(db))
             bytecodeRoutes(BytecodeService(config, db))
         }

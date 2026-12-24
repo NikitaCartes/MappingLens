@@ -2,23 +2,12 @@ package xyz.nikitacartes.mappinglens.service
 
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.lruCache
-import xyz.nikitacartes.mappinglens.db.tables.ClassTable
-import xyz.nikitacartes.mappinglens.db.tables.FieldTable
-import xyz.nikitacartes.mappinglens.db.tables.MethodTable
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.ingestion.GitSourceRepository
 import xyz.nikitacartes.mappinglens.ingestion.JarAnalyzer
 import xyz.nikitacartes.mappinglens.model.BlameResponse
 import xyz.nikitacartes.mappinglens.model.BytecodeResponse
 import xyz.nikitacartes.mappinglens.model.SourceResponse
-import org.jetbrains.exposed.sql.Column
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.ResultRow
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.inList
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.selectAll
-import org.jetbrains.exposed.sql.transactions.transaction
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -28,22 +17,17 @@ import kotlin.io.path.isDirectory
 import kotlin.io.path.name
 import org.objectweb.asm.commons.Remapper
 
-class BytecodeService(private val config: AppConfig, private val db: Database) {
+class BytecodeService(private val config: AppConfig, private val file: IndexFile) {
 
-    // The index is immutable for the server's lifetime, so name maps (3 full-table reads) are cached
-    // per (version, namespace) instead of being rebuilt on every intermediary bytecode request.
-    // Measured over 1.21.4 and 1.21.8: the three reads cost 83 to 115ms warm and 712 to 720ms cold,
-    // against 32ms for the same class's 7400 names read one at a time out of a purpose-built index,
-    // so the bulk read stays. The limit comes from `cache.name-maps`.
+    // The names of the members by their obfuscated keys. The limit comes from `cache.name-maps`.
     private val nameMapCache = lruCache<Pair<String, String>, BytecodeNameMaps>(config.cache.nameMaps)
 
     /**
      * Loads a JAR for the version and produces a textual disassembly via ASM Textifier.
      *
      * For `yarn`/`mojmap`, the pre-remapped JAR under `artifact-store/remapped-mc/{version}/`
-     * is used directly with the requested class name; this skips loading the full
-     * class/method/field maps from SQLite. The obfuscated merged JAR plus a DB-backed
-     * remapper is used as the fallback (and is required for the `intermediary` namespace).
+     * is used directly with the requested class name, so no name has to be looked up. The
+     * obfuscated merged JAR plus a remapper over the index is used as the fallback (and is required for the `intermediary` namespace).
      */
     fun bytecode(versionId: String, className: String, namespace: String): BytecodeResponse? {
         if (namespace == "yarn" || namespace == "mojmap") {
@@ -117,11 +101,9 @@ class BytecodeService(private val config: AppConfig, private val db: Database) {
      * named things. Blaming a line on the variant reports a rename as a change and names a version
      * that `/versions` does not list, so the line is attributed to the base version instead.
      */
-    private fun variantBases(ids: Set<String>): Map<String, String> = transaction(db) {
-        VersionTable.selectAll()
-            .where { VersionTable.versionId inList ids }
-            .mapNotNull { row -> row[VersionTable.variantOf]?.let { row[VersionTable.versionId] to it } }
-            .toMap()
+    private fun variantBases(ids: Set<String>): Map<String, String> {
+        val index = file.index()
+        return ids.mapNotNull { id -> index.version(id)?.variantOf?.let { id to it } }.toMap()
     }
 
     /**
@@ -129,11 +111,9 @@ class BytecodeService(private val config: AppConfig, private val db: Database) {
      * A 404 hint for a class that moved package (`.../monster/ZombifiedPiglin` became
      * `.../monster/zombie/ZombifiedPiglin` in 1.21.11) or for an ambiguous simple name.
      */
-    fun classCandidates(versionId: String, className: String, namespace: String, limit: Int = 10): List<String> = transaction(db) {
-        val versionRowId = versionRowId(versionId) ?: return@transaction emptyList()
-        val nameCol = nameColumn(namespace)
-        sameSimpleName(versionRowId, nameCol, className).mapNotNull { it[nameCol] }.take(limit)
-    }
+    fun classCandidates(versionId: String, className: String, namespace: String, limit: Int = 10): List<String> =
+        file.index().names(versionId)?.classesInAnyPackage(namespace, className.substringAfterLast('/')).orEmpty()
+            .mapNotNull { it.name(namespace) }.take(limit)
 
     private fun readSourceFromArtifactStore(versionId: String, mappingType: String, relativePath: String): String? {
         val sourceJar = config.sources.decompiledSourceJar(versionId, mappingType) ?: return null
@@ -143,49 +123,16 @@ class BytecodeService(private val config: AppConfig, private val db: Database) {
         }
     }
 
-    private fun resolveSourceClassName(versionId: String, className: String, fromNamespace: String, toMappingType: String): String? = transaction(db) {
-        val versionRowId = versionRowId(versionId) ?: return@transaction null
-        val fromCol = nameColumn(fromNamespace)
-        val toCol = if (toMappingType == "mojmap") ClassTable.mojmapName else ClassTable.yarnName
-        ClassTable.selectAll()
-            .where { (ClassTable.versionId eq versionRowId) and (fromCol eq className) }
-            .firstOrNull()
-            ?.get(toCol)
+    private fun resolveSourceClassName(versionId: String, className: String, fromNamespace: String, toMappingType: String): String? {
+        val names = file.index().names(versionId) ?: return null
         // A class that moved package misses on its full name, and a bare simple name never matches
         // one. Both resolve when exactly one class of this version carries that simple name.
-            ?: sameSimpleName(versionRowId, fromCol, className).singleOrNull()?.get(toCol)
+        return names.classNamed(fromNamespace, className)?.name(toMappingType)
+            ?: names.classesInAnyPackage(fromNamespace, className.substringAfterLast('/')).singleOrNull()?.name(toMappingType)
     }
 
-    private fun resolveObfName(versionId: String, className: String, namespace: String): String? = transaction(db) {
-        val versionRowId = versionRowId(versionId) ?: return@transaction null
-        val nameCol = nameColumn(namespace)
-        ClassTable.selectAll()
-            .where { (ClassTable.versionId eq versionRowId) and (nameCol eq className) }
-            .firstOrNull()?.get(ClassTable.obfName)
-    }
-
-    private fun versionRowId(versionId: String): Int? =
-        VersionTable.selectAll().where { VersionTable.versionId eq versionId }
-            .singleOrNull()?.get(VersionTable.id)?.value
-
-    private fun nameColumn(namespace: String) = when (namespace) {
-        "mojmap" -> ClassTable.mojmapName
-        "intermediary" -> ClassTable.intermediaryName
-        "obfuscated", "obf" -> ClassTable.obfName
-        else -> ClassTable.yarnName
-    }
-
-    /**
-     * Rows of [versionRowId] whose [nameCol] ends in the simple name of [className]. The LIKE only
-     * narrows the scan to one version's classes, because `_` is a SQL wildcard and a legal character
-     * in a class name. The tail is therefore compared exactly in Kotlin.
-     */
-    private fun sameSimpleName(versionRowId: Int, nameCol: org.jetbrains.exposed.sql.Column<String?>, className: String): List<ResultRow> {
-        val simple = className.substringAfterLast('/')
-        return ClassTable.selectAll()
-            .where { (ClassTable.versionId eq versionRowId) and (nameCol like "%/$simple") }
-            .filter { it[nameCol]?.substringAfterLast('/') == simple }
-    }
+    private fun resolveObfName(versionId: String, className: String, namespace: String): String? =
+        file.index().names(versionId)?.classNamed(namespace, className)?.obfuscated
 
     private data class BytecodeNameMaps(
         val classes: Map<String, String>,
@@ -211,60 +158,19 @@ class BytecodeService(private val config: AppConfig, private val db: Database) {
         }
     }
 
-    private fun loadBytecodeNameMaps(versionId: String, namespace: String): BytecodeNameMaps = transaction(db) {
-        val versionRow = VersionTable.selectAll().where { VersionTable.versionId eq versionId }
-            .singleOrNull() ?: return@transaction BytecodeNameMaps(emptyMap(), emptyMap(), emptyMap())
-        val versionRowId = versionRow[VersionTable.id].value
-
-        val classes = ClassTable.selectAll()
-            .where { ClassTable.versionId eq versionRowId }
-            .associate { row -> row[ClassTable.obfName].orEmpty() to targetClassName(row, namespace) }
-            .filterKeys { it.isNotBlank() }
-            .filterValues { it.isNotBlank() }
-
-        val methods = MethodTable.innerJoin(ClassTable)
-            .selectAll()
-            .where { MethodTable.versionId eq versionRowId }
-            .mapNotNull { row ->
-                val owner = row[ClassTable.obfName] ?: return@mapNotNull null
-                val name = row[MethodTable.obfName] ?: return@mapNotNull null
-                val desc = row[MethodTable.obfDesc] ?: return@mapNotNull null
-                val mapped = targetMethodName(row, namespace) ?: return@mapNotNull null
-                MemberKey(owner, name, desc) to mapped
+    private fun loadBytecodeNameMaps(versionId: String, namespace: String): BytecodeNameMaps {
+        val classes = HashMap<String, String>()
+        val methods = HashMap<MemberKey, String>()
+        val fields = HashMap<MemberKey, String>()
+        for (cls in file.index().names(versionId)?.classes.orEmpty()) {
+            val owner = cls.obfuscated ?: continue
+            classes[owner] = cls.name(namespace) ?: owner
+            for (member in cls.methods + cls.fields) {
+                val key = MemberKey(owner, member.obfuscated ?: continue, member.obfuscatedDesc ?: continue)
+                (if (member.isMethod) methods else fields)[key] = member.name(namespace) ?: continue
             }
-            .toMap()
-
-        val fields = FieldTable.innerJoin(ClassTable)
-            .selectAll()
-            .where { FieldTable.versionId eq versionRowId }
-            .mapNotNull { row ->
-                val owner = row[ClassTable.obfName] ?: return@mapNotNull null
-                val name = row[FieldTable.obfName] ?: return@mapNotNull null
-                val desc = row[FieldTable.obfDesc] ?: return@mapNotNull null
-                val mapped = targetFieldName(row, namespace) ?: return@mapNotNull null
-                MemberKey(owner, name, desc) to mapped
-            }
-            .toMap()
-
-        BytecodeNameMaps(classes, methods, fields)
-    }
-
-    private fun targetClassName(row: ResultRow, namespace: String): String = when (namespace) {
-        "mojmap" -> row[ClassTable.mojmapName]
-        "intermediary" -> row[ClassTable.intermediaryName]
-        else -> row[ClassTable.yarnName]
-    } ?: row[ClassTable.obfName].orEmpty()
-
-    private fun targetMethodName(row: ResultRow, namespace: String): String? = when (namespace) {
-        "mojmap" -> row[MethodTable.mojmapName]
-        "intermediary" -> row[MethodTable.intermediaryName]
-        else -> row[MethodTable.yarnName]
-    }
-
-    private fun targetFieldName(row: ResultRow, namespace: String): String? = when (namespace) {
-        "mojmap" -> row[FieldTable.mojmapName]
-        "intermediary" -> row[FieldTable.intermediaryName]
-        else -> row[FieldTable.yarnName]
+        }
+        return BytecodeNameMaps(classes, methods, fields)
     }
 
     private fun locateJar(versionId: String): Path? {

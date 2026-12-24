@@ -28,6 +28,9 @@ MODERN_YARN_META=https://repo.codemc.io/repository/relativitymc/org/relativitymc
 # pinned build is current here too.
 YARN_BROKEN_BUILD_PINS="19w04b 8 19w08a 5 19w12b 6"
 
+# The index of the names, beside the path that the program is given.
+INDEX="${MAPPINGLENS_DB_PATH%.db}-index.db"
+
 serve_pid=
 child=
 fingerprint=
@@ -53,18 +56,17 @@ else
 	exit 1
 fi
 
-# REFS is the scope of the prebuilt reverse-reference index: "all", "releases" or "none". The
-# container builds every version, where the index command on its own builds the releases. A version
-# the file does not cover is answered by a scan of its named jar, which costs 0.4s to 0.8s.
+# REFS is the scope of the prebuilt references: "all", "releases" or "none". The container builds
+# every version, where the index command on its own builds the releases. A version that the index
+# does not cover is answered by a scan of its named jar, which costs 0.4s to 0.8s.
 REFS=${REFS:-all}
 case "$REFS" in
 	all | releases | none) ;;
 	*) log "REFS must be all, releases or none, but is '$REFS'"; exit 1 ;;
 esac
 
-# DECL is the same choice for the prebuilt declaration index, which exists and hierarchy read. A
-# pair costs 4.2 MB, against ~200 MB for the reference index, so every version is built by default.
-# A version the file does not cover is answered by a scan of its named jar, which costs 227 to 318ms.
+# DECL is the same choice for the prebuilt declarations, which exists and hierarchy read. A version
+# that the index does not cover is answered by a scan of its named jar, which costs 227 to 318ms.
 DECL=${DECL:-all}
 case "$DECL" in
 	all | releases | none) ;;
@@ -106,8 +108,8 @@ shutdown() {
 trap shutdown INT TERM
 
 serve_start() {
-	if [ ! -f "$MAPPINGLENS_DB_PATH" ]; then
-		log "no index at $MAPPINGLENS_DB_PATH, serve starts after the first index build"
+	if [ ! -f "$INDEX" ]; then
+		log "no index at $INDEX, serve starts after the first index build"
 		return
 	fi
 	serve_loop &
@@ -124,7 +126,7 @@ serve_loop() {
 	trap '[ -n "$java_pid" ] && kill "$java_pid" 2>/dev/null && wait "$java_pid" 2>/dev/null; exit 0' INT TERM
 	while true; do
 		# A server that ran out of memory keeps its port open and answers with errors, so it exits.
-		java -XX:+ExitOnOutOfMemoryError $SERVE_JAVA_OPTS -jar "$JAR" serve -config="$CONF" &
+		java -XX:+ExitOnOutOfMemoryError "-Xmx$SERVE_MEMORY" $SERVE_JAVA_OPTS -jar "$JAR" serve -config="$CONF" &
 		java_pid=$!
 		wait "$java_pid"
 		log "serve exited with code $?, starting it again in 5s"
@@ -133,8 +135,8 @@ serve_loop() {
 	done
 }
 
-# The server memoizes per-version counts and resolved jar paths, so a rebuilt index becomes
-# visible only after a restart.
+# The server memoizes resolved tokens and jar paths, so a rebuilt index becomes visible in full only
+# after a restart.
 serve_restart() {
 	if [ -n "$serve_pid" ]; then
 		kill "$serve_pid" 2>/dev/null
@@ -202,7 +204,7 @@ sync_index() {
 		return 1
 	fi
 	# Nothing landed since the last successful index, and the database is where it was left.
-	[ -f "$MAPPINGLENS_DB_PATH" ] && cmp -s "$STATE/store.files" /tmp/store.now && return 1
+	[ -f "$INDEX" ] && cmp -s "$STATE/store.files" /tmp/store.now && return 1
 
 	log "the store or the image changed, indexing"
 	if reindex; then

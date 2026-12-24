@@ -4,17 +4,8 @@ import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
-import xyz.nikitacartes.mappinglens.db.tables.SourceFileTable
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import org.jetbrains.exposed.dao.id.EntityID
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.selectAll
-import org.jetbrains.exposed.sql.transactions.transaction
-import org.jetbrains.exposed.sql.update
 import java.nio.file.Path
 import java.util.jar.JarOutputStream
 import java.util.zip.ZipEntry
@@ -45,26 +36,6 @@ class VersionServiceTest {
     }
 
     @Test
-    fun `listVersions reads the counts recorded on the version row`(@TempDir tmp: Path) {
-        val db = Fixtures.newDb(tmp)
-        Fixtures.seed_1_21_1(db)
-        // Numbers that no scan of the seeded tables can produce, so the assertion passes only if the
-        // catalog reads the columns. The fixture leaves them null, which is the fallback case above.
-        transaction(db) {
-            VersionTable.update({ VersionTable.versionId eq Fixtures.V_1_21_1 }) {
-                it[classCount] = 42
-                it[methodCount] = 43
-                it[fieldCount] = 44
-            }
-        }
-
-        val v = VersionService(db).listVersions().versions.single { it.id == Fixtures.V_1_21_1 }
-        assertEquals(42L, v.classCount)
-        assertEquals(43L, v.methodCount)
-        assertEquals(44L, v.fieldCount)
-    }
-
-    @Test
     fun `getVersion returns null for unknown version`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
@@ -86,16 +57,7 @@ class VersionServiceTest {
         Fixtures.seed_1_21(db)
         Fixtures.seed_1_21_1(db)
         // Sorts between the two releases by id, since the fixtures leave the sort index null.
-        transaction(db) {
-            VersionTable.insert {
-                it[versionId] = "1.21.0-snap"
-                it[releaseType] = "snapshot"
-                it[indexedAt] = "2024-01-01T00:00:00Z"
-                it[hasYarn] = true
-                it[hasMojmap] = true
-                it[hasIntermediary] = true
-            }
-        }
+        Fixtures.write(db, Fixtures.version("1.21.0-snap", type = "snapshot") to emptyList())
 
         val service = VersionService(db)
         assertEquals(listOf("1.21", "1.21.0-snap", "1.21.1"), service.versionRange("1.21", "1.21.1"))
@@ -113,7 +75,7 @@ class TranslationServiceTest {
     private fun setup(@TempDir tmp: Path): TranslationService {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
-        return TranslationService(db, VersionService(db))
+        return TranslationService(db)
     }
 
     @Test
@@ -197,7 +159,7 @@ class SearchServiceTest {
     private fun setup(@TempDir tmp: Path): SearchService {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
-        return SearchService(db, VersionService(db), Fixtures.dbPath(db))
+        return SearchService(db, Fixtures.jars(Fixtures.config(tmp)))
     }
 
     @Test
@@ -420,23 +382,9 @@ class DiffServiceTest {
     @Test
     fun `file diff applies path prefix with exact added removed and modified files`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
-        Fixtures.seed_1_21(db)
-        Fixtures.seed_1_21_1(db)
-        transaction(db) {
-            val fromVersion = VersionTable.selectAll()
-                .where { VersionTable.versionId eq Fixtures.V_1_21 }
-                .single()[VersionTable.id].value
-            val toVersion = VersionTable.selectAll()
-                .where { VersionTable.versionId eq Fixtures.V_1_21_1 }
-                .single()[VersionTable.id].value
-
-            insertSourceFile(fromVersion, "net/minecraft/block/Block.java", "from-block")
-            insertSourceFile(toVersion, "net/minecraft/block/Block.java", "to-block")
-            insertSourceFile(fromVersion, "net/minecraft/block/OldBlock.java", "old")
-            insertSourceFile(toVersion, "net/minecraft/block/NewBlock.java", "new")
-            insertSourceFile(fromVersion, "net/minecraft/item/Outside.java", "outside-from")
-            insertSourceFile(toVersion, "net/minecraft/item/Outside.java", "outside-to")
-        }
+        fun source(name: String, text: String) = Fixtures.source("net/minecraft/$name.java", text)
+        Fixtures.seed_1_21(db, yarnSources = listOf(source("block/Block", "old"), source("block/OldBlock", ""), source("item/Outside", "old")))
+        Fixtures.seed_1_21_1(db, yarnSources = listOf(source("block/Block", "new"), source("block/NewBlock", ""), source("item/Outside", "new")))
 
         val diff = DiffService(db).diffFiles(Fixtures.V_1_21, Fixtures.V_1_21_1, "yarn", "net/minecraft/block")
 
@@ -448,23 +396,14 @@ class DiffServiceTest {
     @Test
     fun `patch diff returns real unified file content changes`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
-        Fixtures.seed_1_21(db)
-        Fixtures.seed_1_21_1(db)
         val yarnRepo = java.nio.file.Files.createDirectories(tmp.resolve("yarn-repo"))
         val relativePath = "net/minecraft/block/Block.java"
-        initGitSourceRepo(yarnRepo, Fixtures.V_1_21, relativePath, blockSource(changedReturn = 1, otherReturn = 3))
-        commitGitSourceVersion(yarnRepo, Fixtures.V_1_21_1, relativePath, blockSource(changedReturn = 2, otherReturn = 3))
-
-        transaction(db) {
-            val fromVersion = VersionTable.selectAll()
-                .where { VersionTable.versionId eq Fixtures.V_1_21 }
-                .single()[VersionTable.id].value
-            val toVersion = VersionTable.selectAll()
-                .where { VersionTable.versionId eq Fixtures.V_1_21_1 }
-                .single()[VersionTable.id].value
-            insertSourceFile(fromVersion, relativePath, "from-block")
-            insertSourceFile(toVersion, relativePath, "to-block")
-        }
+        val before = blockSource(changedReturn = 1, otherReturn = 3)
+        val after = blockSource(changedReturn = 2, otherReturn = 3)
+        initGitSourceRepo(yarnRepo, Fixtures.V_1_21, relativePath, before)
+        commitGitSourceVersion(yarnRepo, Fixtures.V_1_21_1, relativePath, after)
+        Fixtures.seed_1_21(db, yarnSources = listOf(Fixtures.source(relativePath, before)))
+        Fixtures.seed_1_21_1(db, yarnSources = listOf(Fixtures.source(relativePath, after)))
 
         val diff = DiffService(db, appConfig(tmp, yarnRepo)).diffPatch(
             from = Fixtures.V_1_21,
@@ -485,23 +424,14 @@ class DiffServiceTest {
     @Test
     fun `patch diff can be filtered to one function`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
-        Fixtures.seed_1_21(db)
-        Fixtures.seed_1_21_1(db)
         val yarnRepo = java.nio.file.Files.createDirectories(tmp.resolve("yarn-repo"))
         val relativePath = "net/minecraft/block/Block.java"
-        initGitSourceRepo(yarnRepo, Fixtures.V_1_21, relativePath, blockSource(changedReturn = 1, otherReturn = 3))
-        commitGitSourceVersion(yarnRepo, Fixtures.V_1_21_1, relativePath, blockSource(changedReturn = 2, otherReturn = 4))
-
-        transaction(db) {
-            val fromVersion = VersionTable.selectAll()
-                .where { VersionTable.versionId eq Fixtures.V_1_21 }
-                .single()[VersionTable.id].value
-            val toVersion = VersionTable.selectAll()
-                .where { VersionTable.versionId eq Fixtures.V_1_21_1 }
-                .single()[VersionTable.id].value
-            insertSourceFile(fromVersion, relativePath, "from-block")
-            insertSourceFile(toVersion, relativePath, "to-block")
-        }
+        val before = blockSource(changedReturn = 1, otherReturn = 3)
+        val after = blockSource(changedReturn = 2, otherReturn = 4)
+        initGitSourceRepo(yarnRepo, Fixtures.V_1_21, relativePath, before)
+        commitGitSourceVersion(yarnRepo, Fixtures.V_1_21_1, relativePath, after)
+        Fixtures.seed_1_21(db, yarnSources = listOf(Fixtures.source(relativePath, before)))
+        Fixtures.seed_1_21_1(db, yarnSources = listOf(Fixtures.source(relativePath, after)))
 
         val diff = DiffService(db, appConfig(tmp, yarnRepo)).diffPatch(
             from = Fixtures.V_1_21,
@@ -517,15 +447,6 @@ class DiffServiceTest {
         assertTrue(diff.patch.contains("+        return 2;"), diff.patch)
         assertFalse(diff.patch.contains("return 4;"), diff.patch)
         assertFalse(diff.patch.contains("return 3;"), diff.patch)
-    }
-
-    private fun insertSourceFile(versionRowId: Int, path: String, hash: String) {
-        SourceFileTable.insert {
-            it[versionId] = EntityID(versionRowId, VersionTable)
-            it[mappingType] = "yarn"
-            it[relativePath] = path
-            it[contentHash] = hash
-        }
     }
 
     private fun initGitSourceRepo(root: Path, tag: String, relativePath: String, content: String) {

@@ -2,8 +2,8 @@ package xyz.nikitacartes.mappinglens
 
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.RuntimeBootstrap
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
-import xyz.nikitacartes.mappinglens.db.SearchIndex
+import xyz.nikitacartes.mappinglens.db.IndexFile
+import xyz.nikitacartes.mappinglens.db.JarContents
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.ingestion.ResourceIndexer
 import xyz.nikitacartes.mappinglens.model.ApiError
@@ -64,22 +64,19 @@ fun main(args: Array<String>) {
 private fun runIndex(args: Array<String>, log: Logger) {
     val startup = RuntimeBootstrap.load(args)
     log.info("Building index at {} (config {})", startup.appConfig.databasePath, startup.configPath)
-    DatabaseFactory.init(startup.appConfig.databasePath)
     val force = args.any { it == "-force" || it == "--force" }
     // -versions=1.21.4,26.2 rebuilds a subset without editing the config file. A version that GitCraft
     // refreshed is already indexed, so a rebuild of it needs -force as well.
     val only = args.firstOrNull { it.startsWith("-versions=") || it.startsWith("--versions=") }
         ?.substringAfter('=')?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-    // -refs=releases (default), all, or none: how much of the prebuilt reverse-reference index to
-    // build. Releases cost 0.96 GB and a minute; all 515 versions cost 10.3 GB and 11 minutes.
+    // -refs=releases (default), all, or none: how many versions get prebuilt references.
     val references = args.firstOrNull { it.startsWith("-refs=") || it.startsWith("--refs=") }
         ?.substringAfter('=') ?: "releases"
     if (references !in setOf("releases", "all", "none")) {
         System.err.println("Unknown -refs=$references. Use releases, all or none.")
         exitProcess(2)
     }
-    // -decl=all (default), releases or none: how much of the prebuilt declaration index to build.
-    // All 526 versions in both namespaces cost 4.3 GB and 7 minutes, against 4.2 MB for one pair.
+    // -decl=all (default), releases or none: how many versions get prebuilt declarations.
     val declarations = args.firstOrNull { it.startsWith("-decl=") || it.startsWith("--decl=") }
         ?.substringAfter('=') ?: "all"
     if (declarations !in setOf("releases", "all", "none")) {
@@ -124,7 +121,6 @@ private fun runServe(args: Array<String>, log: Logger) {
     if (startup.templateCreated) {
         log.info("Created configuration template at {}", startup.configPath)
     }
-    DatabaseFactory.addMissingColumns(startup.appConfig.databasePath)
     log.info("Starting MappingLens (stateless) on {}:{} using {}", startup.host, startup.port, startup.configPath)
     embeddedServer(Netty, host = startup.host, port = startup.port) {
         module(startup.appConfig)
@@ -142,7 +138,6 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
 
     install(ContentNegotiation) {
         json(Json {
-            prettyPrint = true
             encodeDefaults = true
             ignoreUnknownKeys = true
         })
@@ -197,22 +192,22 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
         }
     }
 
-    val database = DatabaseFactory.openReadOnly(appConfig.databasePath)
-    // Fail at startup rather than on the first search when the search index is missing.
-    SearchIndex.openReadOnly(appConfig.databasePath).close()
-    val versionService = VersionService(database)
-    val searchService = SearchService(database, versionService, appConfig.databasePath, appConfig)
-    val diffService = DiffService(database, appConfig)
-    val translationService = TranslationService(database, versionService)
-    val bytecodeService = BytecodeService(appConfig, database)
-    val sourceSearchService = SourceSearchService(appConfig, bytecodeService)
-    val compareService = CompareService(database, versionService)
-    val hierarchyService = HierarchyService(appConfig)
-    val referenceService = ReferenceService(appConfig)
-    val existsService = ExistsService(appConfig)
+    val index = IndexFile.open(appConfig.databasePath)
+    monitor.subscribe(ApplicationStopped) { index.close() }
+    val jars = JarContents(appConfig, index)
+    val versionService = VersionService(index)
+    val searchService = SearchService(index, jars)
+    val diffService = DiffService(index, appConfig)
+    val translationService = TranslationService(index)
+    val bytecodeService = BytecodeService(appConfig, index)
+    val sourceSearchService = SourceSearchService(index, bytecodeService)
+    val compareService = CompareService(index)
+    val hierarchyService = HierarchyService(jars)
+    val referenceService = ReferenceService(jars)
+    val existsService = ExistsService(jars)
     val tokenService = TokenService(appConfig, bytecodeService)
-    val historyService = HistoryService(database, appConfig)
-    val bodyHashService = BodyHashService(appConfig, database)
+    val historyService = HistoryService(index, jars)
+    val bodyHashService = BodyHashService(appConfig, index)
     val validateService = ValidateService(appConfig, referenceService)
     val resourceService = ResourceService(appConfig)
     if (resourceService.available) log.info("Resource explorer enabled from {}", appConfig.resources.repo)
@@ -240,10 +235,7 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
             call.respondText("MappingLens API. See /docs for Swagger UI, /openapi.json for spec.")
         }
         get("/health") {
-            val health = runCatching {
-                SearchIndex.openReadOnly(appConfig.databasePath).close()
-                versionService.health(programVersion)
-            }
+            val health = runCatching { versionService.health(programVersion) }
             health.fold(
                 { call.respond(it) },
                 { call.respond(HttpStatusCode.ServiceUnavailable, ApiError("unhealthy", it.message ?: "Index not readable", 503)) },

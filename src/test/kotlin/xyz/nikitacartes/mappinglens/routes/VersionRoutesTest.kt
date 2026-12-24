@@ -1,7 +1,7 @@
 package xyz.nikitacartes.mappinglens.routes
 
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.Fixtures
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
 import xyz.nikitacartes.mappinglens.model.VersionInfo
 import xyz.nikitacartes.mappinglens.model.VersionListResponse
 import xyz.nikitacartes.mappinglens.service.VersionService
@@ -17,13 +17,9 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.transactions.transaction
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
-import java.time.Instant
 import kotlin.test.assertEquals
 
 class VersionRoutesTest {
@@ -32,23 +28,14 @@ class VersionRoutesTest {
         install(ServerContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
     }
 
-    private fun seedVersions(db: Database) = transaction(db) {
-        fun row(id: String, type: String, sort: Int, variantOf: String? = null) {
-            VersionTable.insert {
-                it[versionId] = id
-                it[releaseType] = type
-                it[indexedAt] = Instant.now().toString()
-                it[hasYarn] = true
-                it[sortIndex] = sort
-                it[VersionTable.variantOf] = variantOf
-            }
-        }
-        row("1.20.1", "release", 1)
-        row("1.21", "release", 2)
-        row("1.21.1", "release", 3)
-        row("25w31a", "snapshot", 4)
-        row("1.21.1_unobfuscated", "release", 3, variantOf = "1.21.1")
-    }
+    private fun seedVersions(db: IndexFile) = Fixtures.write(
+        db,
+        Fixtures.version("1.20.1", sort = 1) to emptyList(),
+        Fixtures.version("1.21", sort = 2) to emptyList(),
+        Fixtures.version("1.21.1", sort = 3) to emptyList(),
+        Fixtures.version("25w31a", type = "snapshot", sort = 4) to emptyList(),
+        Fixtures.version("1.21.1_unobfuscated", sort = 3, variantOf = "1.21.1") to emptyList(),
+    )
 
     private fun ApplicationTestBuilder.versionsClient() =
         createClient { install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) } }

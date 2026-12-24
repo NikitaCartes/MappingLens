@@ -59,6 +59,7 @@ ENV MAPPINGLENS_DB_PATH=/data/index/mappinglens.db \
     PORT=8080 \
     GITCRAFT_JAVA_OPTS= \
     INDEX_JAVA_OPTS= \
+    SERVE_MEMORY=8g \
     SERVE_JAVA_OPTS=
 
 EXPOSE 8080

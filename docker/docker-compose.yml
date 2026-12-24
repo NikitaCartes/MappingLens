@@ -17,13 +17,12 @@ services:
       # candidates, April Fools versions, combat snapshots or _unobfuscated variants. On the store
       # measured from 1.14 to 26.2 that is 47 versions of 526, and about a tenth of the index rows.
       ONLY_RELEASES: "false"
-      # Scope of the prebuilt reverse-reference index: "all", "releases" or "none". Every version
-      # costs 10.3 GB and 11 minutes on a full store, the releases alone 1.0 GB and 57 seconds. An
-      # uncovered version still answers /references, by scanning its named jar: 770ms against 27ms.
+      # Scope of the prebuilt references: "all", "releases" or "none". An uncovered version still
+      # answers /references, by scanning its named jar: 770ms against 1ms.
       REFS: all
-      # Scope of the prebuilt declaration index, which /exists and /hierarchy read: "all",
-      # "releases" or "none". Every version costs 4.3 GB and 7 minutes on a full store. An uncovered
-      # version still answers, by scanning its named jar: 227 to 318ms against 10us for a row.
+      # Scope of the prebuilt declarations, which /exists and /hierarchy read: "all", "releases" or
+      # "none". An uncovered version still answers, by scanning its named jar: 227 to 318ms against
+      # 10us for a row.
       DECL: all
       # The mcmeta branches the resource explorer indexes. All four cost 2.1 GiB in one clone plus
       # 313 MiB of index; "diff registries" alone costs 1.2 GiB and drops the textures, the sounds
@@ -38,16 +37,16 @@ services:
       # The index command processes one version per run no matter how many versions are targeted.
       # Heap needs do not grow with the version count.
       INDEX_JAVA_OPTS: -Xmx4g
-      # Serve holds a bounded cache per version; the mappinglens.cache.* settings size them, and
-      # their defaults are chosen for this heap.
-      SERVE_JAVA_OPTS: -Xmx4g
+      # The heap of serve, at least 1g. More heap gives longer caches, because their entry limits
+      # follow it.
+      SERVE_MEMORY: 8g
       # Entry limits for everything serve keeps in memory between requests. Raising one trades heap
-      # for the work of rebuilding an entry. Uncomment to override the defaults.
-      # CACHE_REFERENCE_INDEXES: "8"     # 34 to 61 MB each
-      # CACHE_DECLARATIONS: "4"          # 10 to 19 MB each
-      # CACHE_NAME_MAPS: "4"             # 17 to 32 MB each
-      # CACHE_SYMBOL_SOLVERS: "4"        # 12 MB each, plus up to 40 MB that all of them share
-      # CACHE_TOKENS: "500"              # 40 KB average, 970 KB for one of the largest classes
+      # for the work of rebuilding an entry. Uncomment to override the defaults, shown for 8g.
+      # CACHE_REFERENCE_INDEXES: "16"    # 34 to 61 MB each
+      # CACHE_DECLARATIONS: "8"          # 10 to 19 MB each
+      # CACHE_NAME_MAPS: "8"             # 17 to 32 MB each
+      # CACHE_SYMBOL_SOLVERS: "8"        # 12 MB each, plus up to 40 MB that all of them share
+      # CACHE_TOKENS: "1000"             # 40 KB average, 970 KB for one of the largest classes
       # CACHE_PATHS: "2000"              # 19 KB per version
     volumes:
       - /path/to/data:/data
@@ -56,8 +55,7 @@ services:
       #   /data/artifact-store  GitCraft artifact store (mappings, mc-versions, decompiled, ...)
       #   /data/repos/yarn      decompiled sources, yarn
       #   /data/repos/mojmap    decompiled sources, mojmap
-      #   /data/index           mappinglens.db, mappinglens-search.db, mappinglens-sources.db,
-      #                         mappinglens-refs.db, mappinglens-decl.db and mappinglens-resources.db
+      #   /data/index           mappinglens-index.db and mappinglens-resources.db
       #   /data/mcmeta          clone of misode/mcmeta, when MCMETA_BRANCHES is set
       #   /data/state           update markers
       #   /data/gradle          gradle home for the GitCraft runs

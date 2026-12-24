@@ -1,9 +1,9 @@
 package xyz.nikitacartes.mappinglens.service
 
+import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import kotlin.test.assertEquals
@@ -29,7 +29,7 @@ class BlameIndexTest {
             initialVersions = emptyList(),
             search = SearchConfig(maxResults = 100, defaultResults = 20),
         )
-        BytecodeService(config, DatabaseFactory.init(dbPath.toString()))
+        BytecodeService(config, Fixtures.openDb(dbPath.toString()))
     }
 
     @Test

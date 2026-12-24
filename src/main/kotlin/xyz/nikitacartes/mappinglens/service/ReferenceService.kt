@@ -1,10 +1,7 @@
 package xyz.nikitacartes.mappinglens.service
 
-import xyz.nikitacartes.mappinglens.config.AppConfig
-import xyz.nikitacartes.mappinglens.config.lruCache
-import xyz.nikitacartes.mappinglens.db.ClassDecl
 import xyz.nikitacartes.mappinglens.db.DeclarationLookup
-import xyz.nikitacartes.mappinglens.db.ReferenceIndexStore
+import xyz.nikitacartes.mappinglens.db.JarContents
 import xyz.nikitacartes.mappinglens.model.ReferenceChanges
 import xyz.nikitacartes.mappinglens.model.ReferenceDiffResponse
 import xyz.nikitacartes.mappinglens.model.ReferenceGroup
@@ -28,8 +25,7 @@ internal typealias Referrers = Map<ReferenceService.Referrer, Int>
  * Owner class -> member (`name:descriptor`, empty for the class itself) -> who references it.
  *
  * Grouped by owner rather than by full target key because that is the unit everything reads: one
- * class answers a member query, a class query and a diff alike, and it is the unit the prebuilt
- * sidecar stores as one row.
+ * class answers a member query, a class query and a diff alike, and it is the unit the index stores.
  */
 internal typealias Index = Map<String, Map<String, Referrers>>
 
@@ -40,9 +36,9 @@ internal fun Index.at(key: String): Referrers =
 /**
  * "Find all references": a reverse index from a class/member to the enclosing methods (and class
  * headers) that reference it, built by scanning the version's pre-remapped named jar via ASM. Only
- * references whose target is another Minecraft class in the same jar are kept (JDK calls are dropped),
- * and the whole index is cached per (version, namespace) — the index is immutable for the server's
- * lifetime, so the first query pays the scan and the rest are map lookups.
+ * references whose target is another Minecraft class in the same jar are kept (JDK calls are dropped).
+ * [JarContents] reads the answer for one class from the index, or scans the jar of a version that the
+ * index does not cover.
  *
  * Reference keys match the mcsrc convention so the frontend can build them from a token:
  *   class  -> `owner`
@@ -52,7 +48,7 @@ internal fun Index.at(key: String): Referrers =
  * A referrer key has the same shape as a target key, which is what lets [references] walk the call
  * chain upwards instead of answering one level at a time.
  */
-class ReferenceService(private val config: AppConfig) {
+class ReferenceService(private val jars: JarContents) {
 
     /**
      * Where a reference occurs: an enclosing method, or a class header when [member] is null.
@@ -70,16 +66,6 @@ class ReferenceService(private val config: AppConfig) {
         /** The subtype that the instruction names, see [callers]. The index does not store it. */
         val via: String? = null,
     )
-
-    /**
-     * Indexes held in memory, keyed by (version, namespace). One version's index retains 34 to 61 MB
-     * of heap, and an unbounded map reached 1557 MB of RSS over 16 versions, against the 4 GB the
-     * compose file gives the server; the limit comes from `cache.reference-indexes`.
-     */
-    private val cache = lruCache<Pair<String, String>, Index>(config.cache.referenceIndexes)
-
-    /** Whole-jar declaration scans for the declaring-class normalization, for versions the decl index misses. */
-    private val declFallback = lruCache<Pair<String, String>, Map<String, ClassDecl>>(config.cache.declarations)
 
     /**
      * One group per (version, target). Returns null when the namespace is unsupported or no
@@ -105,26 +91,25 @@ class ReferenceService(private val config: AppConfig) {
             val available = versions.filter { lookup.has(it) }
             if (available.isEmpty()) return null
             val groups = available.flatMap { version ->
-                DeclarationLookup(config, version, namespace, declFallback).use { decls ->
-                    targets.map { query ->
-                        val target = normalizeKey(query)
-                        // A key asked under a subclass is answered for the class that declares the member.
-                        val normalized = normalizeTarget(decls, target)
-                        val found = callers(lookup, decls, version, normalized)
-                        val (resolved, candidates) = when {
-                            normalized != target -> false to listOf(normalized)
-                            found.isNotEmpty() -> true to emptyList()
-                            else -> resolve(target, lookup.members(version, target.substringBefore(':')).keys, decls)
-                        }
-                        ReferenceGroup(
-                            version = version,
-                            query = query,
-                            references = items(found),
-                            resolved = resolved,
-                            candidates = candidates,
-                            paths = if (depth > 1) walk(lookup, decls, version, normalized, depth, maxPaths) else emptyList(),
-                        )
+                val decls = lookup.declarations(version)
+                targets.map { query ->
+                    val target = normalizeKey(query)
+                    // A key asked under a subclass is answered for the class that declares the member.
+                    val normalized = normalizeTarget(decls, target)
+                    val found = callers(lookup, decls, version, normalized)
+                    val (resolved, candidates) = when {
+                        normalized != target -> false to listOf(normalized)
+                        found.isNotEmpty() -> true to emptyList()
+                        else -> resolve(target, lookup.members(version, target.substringBefore(':')).keys, decls)
                     }
+                    ReferenceGroup(
+                        version = version,
+                        query = query,
+                        references = items(found),
+                        resolved = resolved,
+                        candidates = candidates,
+                        paths = if (depth > 1) walk(lookup, decls, version, normalized, depth, maxPaths) else emptyList(),
+                    )
                 }
             }
             ReferenceResponse(namespace, groups)
@@ -152,25 +137,21 @@ class ReferenceService(private val config: AppConfig) {
         val target = normalizeKey(query)
         return Lookup(namespace).use { lookup ->
             if (!lookup.has(from) || !lookup.has(to)) return null
-            DeclarationLookup(config, from, namespace, declFallback).use { declsFrom ->
-                DeclarationLookup(config, to, namespace, declFallback).use { declsTo ->
-                    val before = sites(lookup, declsFrom, from, target, exact)
-                    val after = sites(lookup, declsTo, to, target, exact)
-                    val removed = (before.keys - after.keys).sorted()
-                    val added = (after.keys - before.keys).sorted()
-                    ReferenceDiffResponse(
-                        from = from,
-                        to = to,
-                        namespace = namespace,
-                        query = query,
-                        changes = ReferenceChanges(
-                            added = added.map { site(it, after.getValue(it)) },
-                            removed = removed.map { site(it, before.getValue(it)) },
-                            moved = moves(removed, added, before, after),
-                        ),
-                    )
-                }
-            }
+            val before = sites(lookup, lookup.declarations(from), from, target, exact)
+            val after = sites(lookup, lookup.declarations(to), to, target, exact)
+            val removed = (before.keys - after.keys).sorted()
+            val added = (after.keys - before.keys).sorted()
+            ReferenceDiffResponse(
+                from = from,
+                to = to,
+                namespace = namespace,
+                query = query,
+                changes = ReferenceChanges(
+                    added = added.map { site(it, after.getValue(it)) },
+                    removed = removed.map { site(it, before.getValue(it)) },
+                    moved = moves(removed, added, before, after),
+                ),
+            )
         }
     }
 
@@ -178,13 +159,8 @@ class ReferenceService(private val config: AppConfig) {
      * The versions of [versions] this namespace has no prebuilt row for, and so has to scan a jar
      * for. A prebuilt version costs one row read, which is why the route caps the scanned ones only.
      */
-    fun scanned(versions: List<String>, namespace: String): List<String> {
-        val conn = ReferenceIndexStore.openReadOnly(config.databasePath) ?: return versions
-        return conn.use { open ->
-            val prebuilt = ReferenceIndexStore.built(open)
-            versions.filter { (it to namespace) !in prebuilt }
-        }
-    }
+    fun scanned(versions: List<String>, namespace: String): List<String> =
+        jars.references(namespace).use { reader -> versions.filterNot(reader::covers) }
 
     /**
      * The key of the declaration that [target] names: the owner itself when it declares
@@ -390,50 +366,25 @@ class ReferenceService(private val config: AppConfig) {
         via = referrer.via,
     )
 
-    /**
-     * One request's view of the index. A version the prebuilt file covers is read a class at a time,
-     * and only [rows] holds what was read; any other version is scanned out of its jar and cached whole.
-     *
-     * The connection lives for the request rather than for the read, because a walk asks for
-     * hundreds of classes: opening one connection each costs 0.7ms a class where a shared one costs
-     * 0.1ms. It closes with the request, which keeps the server as stateless as it was.
-     */
-    private inner class Lookup(private val namespace: String) : AutoCloseable {
-        private val conn = ReferenceIndexStore.openReadOnly(config.databasePath)
-        private val prebuilt = conn?.let { ReferenceIndexStore.built(it) }.orEmpty()
-
-        /**
-         * The rows this request read last, by version and owner. A walk and a batch read the rows of
-         * one class tree many times. The largest tree of 26.2 has 386 classes that inherit a method.
-         */
-        private val rows = lruCache<Pair<String, String>, Map<String, Referrers>>(1000)
+    /** The references and the declarations of one namespace, for one request. */
+    private inner class Lookup(namespace: String) : AutoCloseable {
+        private val references = jars.references(namespace)
+        private val declarations = jars.declarations(namespace)
 
         /** Whether this version can be answered at all, prebuilt or by scanning its jar. */
-        fun has(version: String) =
-            (version to namespace) in prebuilt || config.sources.remappedJar(version, namespace) != null
+        fun has(version: String) = references.available(version)
 
-        fun members(version: String, owner: String): Map<String, Referrers> =
-            if (conn != null && (version to namespace) in prebuilt) {
-                rows.getOrPut(version to owner) { ReferenceIndexStore.read(conn, version, namespace, owner) }
-            } else {
-                index(version, namespace)[owner].orEmpty()
-            }
+        fun declarations(version: String) = DeclarationLookup(declarations, version)
+
+        fun members(version: String, owner: String): Map<String, Referrers> = references.get(version, owner).orEmpty()
 
         fun at(version: String, key: String): Referrers =
             members(version, key.substringBefore(':'))[key.substringAfter(':', "")].orEmpty()
 
         override fun close() {
-            conn?.close()
+            references.close()
+            declarations.close()
         }
-    }
-
-    private fun index(versionId: String, namespace: String): Index {
-        val key = versionId to namespace
-        cache[key]?.let { return it }
-        val jar = config.sources.remappedJar(versionId, namespace)?.toFile()
-        val built = jar?.let { scanJar(it) } ?: emptyMap()
-        cache[key] = built
-        return built
     }
 
     companion object {

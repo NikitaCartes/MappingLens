@@ -56,7 +56,7 @@ class ValidateRoutesTest {
 
         application {
             install(ServerContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
-            routing { validateRoutes(ValidateService(config, ReferenceService(config)), VersionService(db)) }
+            routing { validateRoutes(ValidateService(config, ReferenceService(Fixtures.jars(config))), VersionService(db)) }
         }
         val client = createClient { install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) } }
 

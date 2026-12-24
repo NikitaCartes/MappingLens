@@ -1,11 +1,22 @@
 package xyz.nikitacartes.mappinglens
 
-import xyz.nikitacartes.mappinglens.db.SearchIndex
-import xyz.nikitacartes.mappinglens.db.tables.*
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.SchemaUtils
-import org.jetbrains.exposed.sql.insertAndGetId
-import org.jetbrains.exposed.sql.transactions.transaction
+import org.junit.jupiter.api.extension.AfterAllCallback
+import org.junit.jupiter.api.extension.AfterEachCallback
+import org.junit.jupiter.api.extension.ExtensionContext
+import org.junit.jupiter.api.TestInstance
+import xyz.nikitacartes.mappinglens.config.AppConfig
+import xyz.nikitacartes.mappinglens.config.SearchConfig
+import xyz.nikitacartes.mappinglens.config.SourcesConfig
+import xyz.nikitacartes.mappinglens.db.IndexFile
+import xyz.nikitacartes.mappinglens.db.IndexWriter
+import xyz.nikitacartes.mappinglens.db.JarContents
+import xyz.nikitacartes.mappinglens.db.VersionRow
+import xyz.nikitacartes.mappinglens.ingestion.CorrespondenceResolver
+import xyz.nikitacartes.mappinglens.ingestion.SourceFileInfo
+import xyz.nikitacartes.mappinglens.ingestion.SourceScanner
+import xyz.nikitacartes.mappinglens.ingestion.UnifiedClassEntry
+import xyz.nikitacartes.mappinglens.ingestion.UnifiedMemberEntry
+import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 
@@ -87,131 +98,91 @@ object Fixtures {
         mojmap = "net/minecraft/world/level/block/OldBlock",
     )
 
-    /**
-     * The file [db] is stored in, asked of SQLite so it answers for any database a test built, not
-     * only the ones [newDb] made. SearchIndex derives the search index path beside it.
-     */
-    fun dbPath(db: Database): String = transaction(db) {
-        val conn = org.jetbrains.exposed.sql.transactions.TransactionManager.current()
-            .connection.connection as java.sql.Connection
-        conn.createStatement().use { st ->
-            st.executeQuery("PRAGMA database_list").use { rs ->
-                generateSequence { if (rs.next()) rs.getString("name") to rs.getString("file") else null }
-                    .first { it.first == "main" }.second
-            }
-        }
+    private val opened = ArrayList<IndexFile>()
+
+    /** The index of [databasePath], which is made when there is none. [CloseIndexes] closes it after the test. */
+    fun openDb(databasePath: String): IndexFile {
+        IndexWriter(databasePath).close()
+        return IndexFile.open(databasePath).also { opened += it }
     }
 
-    fun newDb(tmp: Path): Database {
-        val dbFile = tmp.resolve("test-${System.nanoTime()}.db")
-        val db = Database.connect(
-            url = "jdbc:sqlite:${dbFile.toString().replace('\\', '/')}",
-            driver = "org.sqlite.JDBC",
-        )
-        // Create the schema. Mirrors DatabaseFactory.init but skips the WAL PRAGMA (which cannot
-        // run inside the implicit transaction Exposed opens). Names are searched through the
-        // separate search index, which each seed builds for the version it inserts.
-        transaction(db) {
-            SchemaUtils.create(VersionTable, ClassTable, MethodTable, FieldTable, SourceFileTable)
-        }
-        return db
+    fun newDb(tmp: Path): IndexFile = openDb(tmp.resolve("test-${System.nanoTime()}.db").toString())
+
+    fun closeAll() = opened.onEach { it.close() }.clear()
+
+    /** The folders of [tmp], which hold nothing. */
+    fun config(tmp: Path) = AppConfig(
+        databasePath = tmp.resolve("db.sqlite").toString(),
+        sources = SourcesConfig(tmp.toString(), tmp.toString(), tmp.toString(), tmp.resolve("artifact-store").toString()),
+        initialVersions = emptyList(),
+        search = SearchConfig(maxResults = 100, defaultResults = 20),
+    )
+
+    /** The jars of [config], read without an index of their contents. */
+    fun jars(config: AppConfig): JarContents =
+        JarContents(config, openDb(Files.createDirectories(Path.of(config.databasePath).toAbsolutePath().parent).resolve("empty.db").toString()))
+
+    fun writer(db: IndexFile) = IndexWriter(db.file.toString().removeSuffix("-index.db") + ".db")
+
+    fun version(
+        id: String, type: String = "release", yarn: Boolean = true, mojmap: Boolean = true, intermediary: Boolean = true,
+        sort: Int? = null, variantOf: String? = null,
+    ) = VersionRow(
+        id = 0, versionId = id, releaseType = type, indexedAt = Instant.now().toString(), hasYarn = yarn, hasMojmap = mojmap,
+        hasIntermediary = intermediary, sortIndex = sort, variantOf = variantOf,
+    )
+
+    fun cls(
+        mojmap: String?, intermediary: String? = null, yarn: String? = null, obf: String? = null,
+        methods: List<UnifiedMemberEntry> = emptyList(), fields: List<UnifiedMemberEntry> = emptyList(),
+    ) = UnifiedClassEntry(obf, intermediary, yarn, mojmap, methods, fields, CorrespondenceResolver.PRESENCE_BOTH)
+
+    fun member(
+        mojmap: String?, desc: String?, intermediary: String? = null, intermediaryDesc: String? = null, yarn: String? = null, obf: String? = null,
+    ) = UnifiedMemberEntry(obf, desc, intermediary, intermediaryDesc, yarn, mojmap)
+
+    fun source(path: String, text: String = ""): SourceFileInfo = SourceScanner.sourceFile(path, text.toByteArray())
+
+    /** Writes the versions to [db]. The server opens an index that the indexer fills in the same way. */
+    fun write(db: IndexFile, vararg versions: Pair<VersionRow, List<UnifiedClassEntry>>) =
+        writer(db).use { writer -> versions.forEach { (version, classes) -> writer.writeVersion(version, classes, emptyMap()) } }
+
+    fun write(db: IndexFile, version: VersionRow, classes: List<UnifiedClassEntry>, sources: Map<String, List<SourceFileInfo>>) =
+        writer(db).use { it.writeVersion(version, classes, sources) }
+
+    /** Writes the canonical 1.21.1 slice, with [more] classes, members of Block and yarn sources. */
+    fun seed_1_21_1(
+        db: IndexFile, more: List<UnifiedClassEntry> = emptyList(), yarnSources: List<SourceFileInfo> = emptyList(),
+        methods: List<UnifiedMemberEntry> = emptyList(), fields: List<UnifiedMemberEntry> = emptyList(),
+    ) = seed(db, V_1_21_1, listOf(getDefaultState.entry()) + methods, listOf(stateIds.entry()) + fields, onlyIn1_21_1, more, yarnSources)
+
+    /** Writes a 1.21 slice that differs slightly from 1.21.1 for diff tests. One method has another name. */
+    fun seed_1_21(db: IndexFile, more: List<UnifiedClassEntry> = emptyList(), yarnSources: List<SourceFileInfo> = emptyList()) =
+        seed(db, V_1_21, listOf(getDefaultState.copy(yarn = "getDefaultStateOld").entry()), listOf(stateIds.entry()), onlyIn1_21, more, yarnSources)
+
+    private fun seed(
+        db: IndexFile, version: String, methods: List<UnifiedMemberEntry>, fields: List<UnifiedMemberEntry>, own: ClassEntry,
+        more: List<UnifiedClassEntry>, yarnSources: List<SourceFileInfo>,
+    ) = write(
+        db, version(version),
+        listOf(block_1_21_1.entry(methods, fields), blockState_1_21_1.entry(), own.entry()) + more,
+        if (yarnSources.isEmpty()) emptyMap() else mapOf("yarn" to yarnSources),
+    )
+
+    private fun ClassEntry.entry(methods: List<UnifiedMemberEntry> = emptyList(), fields: List<UnifiedMemberEntry> = emptyList()) =
+        cls(mojmap, intermediary, yarn, obf, methods, fields)
+
+    private fun MemberEntry.entry() = member(mojmap, obfDesc, intermediary, intermediaryDesc, yarn, obfName)
+}
+
+/**
+ * Closes the indexes that a test opened, because Windows does not delete an open file. A class with
+ * one instance for all its tests keeps its index until the last one.
+ */
+class CloseIndexes : AfterEachCallback, AfterAllCallback {
+    override fun afterEach(context: ExtensionContext) {
+        if (context.testInstanceLifecycle.orElse(null) != TestInstance.Lifecycle.PER_CLASS) Fixtures.closeAll()
     }
 
-    /** Inserts the canonical 1.21.1 slice. */
-    fun seed_1_21_1(db: Database) = transaction(db) {
-        val vId = insertVersion(V_1_21_1)
-        SearchIndex.openWritable(dbPath(db)).use { search ->
-            SearchIndex.createTable(search, vId)
-            val blockId = insertClass(search, vId, block_1_21_1)
-            insertClass(search, vId, blockState_1_21_1)
-            insertMethod(search, vId, blockId, getDefaultState)
-            insertField(search, vId, blockId, stateIds)
-            insertClass(search, vId, onlyIn1_21_1)
-            search.commit()
-        }
-        Unit
-    }
-
-    /** Inserts a 1.21 slice that differs slightly from 1.21.1 for diff tests. */
-    fun seed_1_21(db: Database) = transaction(db) {
-        val vId = insertVersion(V_1_21)
-        SearchIndex.openWritable(dbPath(db)).use { search ->
-            SearchIndex.createTable(search, vId)
-            val blockId = insertClass(search, vId, block_1_21_1)
-            insertClass(search, vId, blockState_1_21_1)
-            // same method, but renamed in this older version
-            insertMethod(search, vId, blockId, getDefaultState.copy(yarn = "getDefaultStateOld"))
-            insertField(search, vId, blockId, stateIds)
-            insertClass(search, vId, onlyIn1_21)
-            search.commit()
-        }
-        Unit
-    }
-
-    private fun insertVersion(versionId: String): Int = VersionTable.insertAndGetId {
-        it[VersionTable.versionId] = versionId
-        it[releaseType] = "release"
-        it[indexedAt] = Instant.now().toString()
-        it[hasYarn] = true
-        it[hasMojmap] = true
-        it[hasIntermediary] = true
-    }.value
-
-    private fun insertClass(search: java.sql.Connection, vId: Int, c: ClassEntry): Int {
-        val id = ClassTable.insertAndGetId {
-            it[versionId] = org.jetbrains.exposed.dao.id.EntityID(vId, VersionTable)
-            it[obfName] = c.obf
-            it[intermediaryName] = c.intermediary
-            it[yarnName] = c.yarn
-            it[mojmapName] = c.mojmap
-            it[packagePath] = c.yarn.substringBeforeLast('/')
-            it[simpleName] = c.yarn.substringAfterLast('/')
-        }.value
-        // Mirror into the search index for search tests
-        SearchIndex.insertRows(search, vId, "class", listOf(id)) {
-            SearchIndex.Names(c.yarn, c.mojmap, c.intermediary, c.obf, c.yarn.substringAfterLast('/'))
-        }
-        return id
-    }
-
-    private fun insertMethod(search: java.sql.Connection, vId: Int, classRowId: Int, m: MemberEntry) {
-        val id = MethodTable.insertAndGetId {
-            it[versionId] = org.jetbrains.exposed.dao.id.EntityID(vId, VersionTable)
-            it[classId] = org.jetbrains.exposed.dao.id.EntityID(classRowId, ClassTable)
-            it[obfName] = m.obfName
-            it[obfDesc] = m.obfDesc
-            it[intermediaryName] = m.intermediary
-            it[intermediaryDesc] = m.intermediaryDesc
-            it[yarnName] = m.yarn
-            it[mojmapName] = m.mojmap
-            it[simpleName] = m.yarn
-        }.value
-        SearchIndex.insertRows(search, vId, "method", listOf(id)) {
-            SearchIndex.Names(
-                "${block_1_21_1.yarn}#${m.yarn}", "${block_1_21_1.mojmap}#${m.mojmap}",
-                "${block_1_21_1.intermediary}#${m.intermediary}", "${block_1_21_1.obf}#${m.obfName}", m.yarn,
-            )
-        }
-    }
-
-    private fun insertField(search: java.sql.Connection, vId: Int, classRowId: Int, f: MemberEntry) {
-        val id = FieldTable.insertAndGetId {
-            it[versionId] = org.jetbrains.exposed.dao.id.EntityID(vId, VersionTable)
-            it[classId] = org.jetbrains.exposed.dao.id.EntityID(classRowId, ClassTable)
-            it[obfName] = f.obfName
-            it[obfDesc] = f.obfDesc
-            it[intermediaryName] = f.intermediary
-            it[intermediaryDesc] = f.intermediaryDesc
-            it[yarnName] = f.yarn
-            it[mojmapName] = f.mojmap
-            it[simpleName] = f.yarn
-        }.value
-        SearchIndex.insertRows(search, vId, "field", listOf(id)) {
-            SearchIndex.Names(
-                "${block_1_21_1.yarn}#${f.yarn}", "${block_1_21_1.mojmap}#${f.mojmap}",
-                "${block_1_21_1.intermediary}#${f.intermediary}", "${block_1_21_1.obf}#${f.obfName}", f.yarn,
-            )
-        }
-    }
-
+    override fun afterAll(context: ExtensionContext) = Fixtures.closeAll()
 }

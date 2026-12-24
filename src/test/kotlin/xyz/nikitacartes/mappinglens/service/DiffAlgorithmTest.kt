@@ -1,12 +1,16 @@
 package xyz.nikitacartes.mappinglens.service
 
-import org.jetbrains.exposed.sql.Database
+import org.junit.jupiter.api.io.TempDir
+import xyz.nikitacartes.mappinglens.Fixtures
+import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** Pure-logic checks for the Myers-primary patch engine (no DB access; the connection is unused). */
+/** Pure-logic checks for the Myers-primary patch engine (the index is empty). */
 class DiffAlgorithmTest {
-    private val service = DiffService(Database.connect("jdbc:sqlite::memory:"))
+    @TempDir
+    private lateinit var tmp: Path
+    private val service by lazy { DiffService(Fixtures.newDb(tmp)) }
 
     @Test
     fun `detects a single line change`() {

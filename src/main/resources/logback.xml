@@ -7,7 +7,6 @@
     <root level="INFO">
         <appender-ref ref="STDOUT"/>
     </root>
-    <logger name="org.jetbrains.exposed" level="WARN"/>
     <logger name="io.ktor" level="INFO"/>
     <logger name="xyz.nikitacartes.mappinglens" level="INFO"/>
 </configuration>

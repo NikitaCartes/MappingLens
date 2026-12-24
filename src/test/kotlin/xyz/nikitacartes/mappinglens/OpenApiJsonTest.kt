@@ -3,7 +3,6 @@ package xyz.nikitacartes.mappinglens
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
@@ -21,7 +20,7 @@ class OpenApiJsonTest {
     @Test
     fun `openapi json is real json and documents the compare endpoint`(@TempDir tmp: Path) = testApplication {
         val dbPath = tmp.resolve("idx.db").toString()
-        DatabaseFactory.init(dbPath)
+        Fixtures.openDb(dbPath)
         application {
             module(
                 AppConfig(

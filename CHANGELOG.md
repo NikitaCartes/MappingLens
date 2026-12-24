@@ -3,6 +3,34 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [14.0]
+
+The index has a new format in one new file, `mappinglens-index.db`. The first `index` run builds the file
+from all versions, and the container starts that run after the update. The run took 7 minutes for 555
+versions on one server. The container answers after the end of the run.
+
+The run does not change the files of 13.x, so a return to 13.10 needs no reindex. When the new server
+answers, delete `mappinglens.db`, `mappinglens-search.db`, `mappinglens-sources.db`,
+`mappinglens-refs.db` and `mappinglens-decl.db`. `mappinglens-resources.db` stays in use.
+
+### Changed
+- The index of 555 versions takes 1.9 GB instead of 50 GB. Each content is stored one time, because two
+  versions share nearly all of their classes.
+- Most endpoints answer 2 to 10 times as fast. On one server with 555 versions, a `/diff` with
+  `limit=5000` took 0.1 seconds instead of 1.1, and the `/history` of a member 24 milliseconds instead of
+  283. A mixed load of 32 clients on a desktop computer got 600 answers a second instead of 183.
+- `SERVE_MEMORY` sets the heap of the server in the container. The default is `8g`, and `1g` is enough
+  for all versions. The entry limits of the caches follow the heap. `SERVE_JAVA_OPTS` still works, and an
+  `-Xmx` in it wins.
+- The JSON answers have no line breaks and no indentation. The fields and the values are the same.
+- `/hierarchy` lists the subtypes of a class in the order of their names. Before, the order was that of
+  the files in the jar.
+- `/health` answers from memory.
+
+### Removed
+- `dev/migrate-intermediary-flag.sql` and `dev/migrate-version-counts.sql`, which changed tables that the
+  index does not have any more.
+
 ## [13.10]
 
 The index is the same, so no reindex is needed.

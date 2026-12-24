@@ -1,16 +1,12 @@
 package xyz.nikitacartes.mappinglens.service
 
 import xyz.nikitacartes.mappinglens.config.AppConfig
-import xyz.nikitacartes.mappinglens.db.tables.ClassTable
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
+import xyz.nikitacartes.mappinglens.db.IndexFile
+import xyz.nikitacartes.mappinglens.db.VersionNames
 import xyz.nikitacartes.mappinglens.model.BodyHashEntry
 import xyz.nikitacartes.mappinglens.model.BodyHashResponse
 import xyz.nikitacartes.mappinglens.model.BodyHashSpan
 import xyz.nikitacartes.mappinglens.routes.normalizeClassName
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.selectAll
-import org.jetbrains.exposed.sql.transactions.transaction
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassVisitor
 import org.objectweb.asm.MethodVisitor
@@ -38,7 +34,7 @@ import java.util.zip.ZipFile
  * lambda does not move the enclosing method's hash. Ask for the lambda itself, or walk into it if
  * that turns out to be the common case.
  */
-class BodyHashService(private val config: AppConfig, private val db: Database) {
+class BodyHashService(private val config: AppConfig, private val file: IndexFile) {
 
     /** `owner:name` or `owner:name:descriptor`; an overload set without a descriptor hashes as one. */
     private class Target(val query: String) {
@@ -54,8 +50,12 @@ class BodyHashService(private val config: AppConfig, private val db: Database) {
         normalize: String,
     ): BodyHashResponse {
         val targets = queries.map { Target(it) }
+        // One index for all the threads, so that a run of the indexer does not part the versions.
+        val index = file.index()
         // Version by version, because the jar is opened once and answers every query in it.
-        val perVersion = versions.parallelStream().map { it to hashesIn(it, namespace, normalize, targets) }.toList()
+        val perVersion = versions.parallelStream().map { version ->
+            version to hashesIn(version, namespace, if (normalize == "intermediary") index.names(version) else null, targets)
+        }.toList()
         return BodyHashResponse(
             namespace, normalize,
             targets.mapIndexed { i, target -> BodyHashEntry(target.query, collapse(perVersion.map { it.first to it.second[i] })) },
@@ -63,9 +63,9 @@ class BodyHashService(private val config: AppConfig, private val db: Database) {
     }
 
     /** One hash for each target in [targets], in the same order; null where the method is not there. */
-    private fun hashesIn(version: String, namespace: String, normalize: String, targets: List<Target>): List<String?> {
+    private fun hashesIn(version: String, namespace: String, names: VersionNames?, targets: List<Target>): List<String?> {
         val jar = config.sources.remappedJar(version, namespace) ?: return targets.map { null }
-        val remapper = if (normalize == "intermediary") intermediaryRemapper(version, namespace) else null
+        val remapper = names?.let { intermediaryRemapper(it, namespace) }
         return ZipFile(jar.toFile()).use { zip ->
             targets.map { target ->
                 val entry = zip.getEntry("${target.owner}.class") ?: return@map null
@@ -120,23 +120,8 @@ class BodyHashService(private val config: AppConfig, private val db: Database) {
      * have and its hashes only compare against each other. The obfuscation boundary breaks the span
      * either way.
      */
-    private fun intermediaryRemapper(version: String, namespace: String): Remapper = transaction(db) {
-        val versionRowId = VersionTable.selectAll().where { VersionTable.versionId eq version }
-            .singleOrNull()?.get(VersionTable.id)?.value
-        val col = if (namespace == "yarn") ClassTable.yarnName else ClassTable.mojmapName
-        val names = if (versionRowId == null) emptyMap() else {
-            // Two columns, not the whole row: a version holds ~4000 classes and this runs once for
-            // each version of the range.
-            ClassTable.select(col, ClassTable.intermediaryName).where { ClassTable.versionId eq versionRowId }
-                .mapNotNull { row ->
-                    val named = row[col] ?: return@mapNotNull null
-                    named to (row[ClassTable.intermediaryName] ?: return@mapNotNull null)
-                }
-                .toMap()
-        }
-        object : Remapper() {
-            override fun map(internalName: String): String = names[internalName] ?: internalName
-        }
+    private fun intermediaryRemapper(names: VersionNames, namespace: String): Remapper = object : Remapper() {
+        override fun map(internalName: String): String = names.rename(internalName, namespace, "intermediary") ?: internalName
     }
 
     /** Merges each run of versions with an equal hash into one span. */

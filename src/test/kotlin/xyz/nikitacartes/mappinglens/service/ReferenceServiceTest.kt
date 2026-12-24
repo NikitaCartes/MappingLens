@@ -1,5 +1,6 @@
 package xyz.nikitacartes.mappinglens.service
 
+import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
@@ -123,7 +124,7 @@ class ReferenceServiceTest {
 
     @Test
     fun `walks the caller chain up to depth and reports it outermost first`(@TempDir tmp: Path) {
-        val service = ReferenceService(jarWith(tmp, VERSION, aBytes, bBytes, cBytes))
+        val service = ReferenceService(Fixtures.jars(jarWith(tmp, VERSION, aBytes, bBytes, cBytes)))
 
         val oneLevel = service.references(listOf(VERSION), listOf("A:h:()V"), "mojmap")
         assertEquals(emptyList(), oneLevel!!.results.single().paths, "depth 1 answers with references alone")
@@ -154,11 +155,11 @@ class ReferenceServiceTest {
             }
         }
         val service = ReferenceService(
-            jarWith(
+            Fixtures.jars(jarWith(
                 tmp, VERSION,
                 subclass("Base", "java/lang/Object", "f"), subclass("Sub", "Base"), subclass("Over", "Sub", "f"), subclass("Leaf", "Over"),
                 caller("OnBase", "Base", "Sub", "Sub"), caller("OnOver", "Over", "Leaf"),
-            ),
+            )),
         )
         fun callers(key: String) = service.references(listOf(VERSION), listOf(key), "mojmap", depth = 2)!!.results.single()
 
@@ -174,7 +175,7 @@ class ReferenceServiceTest {
 
     @Test
     fun `a declared member that nothing calls is resolved`(@TempDir tmp: Path) {
-        val service = ReferenceService(jarWith(tmp, VERSION, aBytes, bBytes, cBytes))
+        val service = ReferenceService(Fixtures.jars(jarWith(tmp, VERSION, aBytes, bBytes, cBytes)))
         val group = service.references(listOf(VERSION), listOf("A:m:()V"), "mojmap")!!.results.single()
         assertEquals(true to emptyList(), group.resolved to group.references)
     }
@@ -198,7 +199,7 @@ class ReferenceServiceTest {
         val config = jarWith(tmp, VERSION, caller("D", "collectColliders"), caller("E", "extractBlockOutline"), bBytes)
         jarWith(tmp, NEXT_VERSION, caller("D", "collectCollidersIgnoringWorldBorder"), caller("F", "extractBlockOutline"), bBytes)
 
-        val diff = ReferenceService(config).diffReferences(VERSION, NEXT_VERSION, "B", "mojmap")
+        val diff = ReferenceService(Fixtures.jars(config)).diffReferences(VERSION, NEXT_VERSION, "B", "mojmap")
 
         assertNotNull(diff)
         assertEquals(

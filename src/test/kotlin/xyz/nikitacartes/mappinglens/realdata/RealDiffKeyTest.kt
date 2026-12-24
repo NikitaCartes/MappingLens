@@ -1,7 +1,8 @@
 package xyz.nikitacartes.mappinglens.realdata
 
+import xyz.nikitacartes.mappinglens.Fixtures
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.RealDataTestConfig
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.model.DiffEntryItem
 import xyz.nikitacartes.mappinglens.model.DiffResponse
@@ -19,7 +20,6 @@ import io.ktor.server.routing.routing
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.Database
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
@@ -39,13 +39,13 @@ class RealDiffKeyTest {
     private val from = RealDataTestConfig.V_1_20_6
     private val to = RealDataTestConfig.V_1_21
 
-    private lateinit var db: Database
+    private lateinit var db: IndexFile
 
     @BeforeAll
     fun ingestRealData() {
         RealDataTestConfig.assumeAvailable()
         val dbPath = Files.createTempDirectory("ml-diff-key-").resolve("ml.db")
-        db = DatabaseFactory.init(dbPath.toString())
+        db = Fixtures.openDb(dbPath.toString())
         IngestPipeline(RealDataTestConfig.appConfig(dbPath, initialVersions = listOf(from, to))).run()
     }
 

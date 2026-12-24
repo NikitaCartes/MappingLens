@@ -1,12 +1,11 @@
 package xyz.nikitacartes.mappinglens.service
 
+import xyz.nikitacartes.mappinglens.db.JarContents
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
-import xyz.nikitacartes.mappinglens.db.tables.ClassTable
-import xyz.nikitacartes.mappinglens.db.tables.MethodTable
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
 import xyz.nikitacartes.mappinglens.model.HistoryResponse
 import xyz.nikitacartes.mappinglens.routes.historyRoutes
 import io.ktor.client.call.body
@@ -20,12 +19,6 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation as ServerCon
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.dao.id.EntityID
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.insertAndGetId
-import org.jetbrains.exposed.sql.selectAll
-import org.jetbrains.exposed.sql.transactions.transaction
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.objectweb.asm.ClassWriter
@@ -33,7 +26,6 @@ import org.objectweb.asm.Opcodes.ACC_PUBLIC
 import org.objectweb.asm.Opcodes.V1_8
 import java.nio.file.Files
 import java.nio.file.Path
-import java.time.Instant
 import java.util.jar.JarOutputStream
 import java.util.zip.ZipEntry
 import kotlin.test.assertEquals
@@ -51,56 +43,27 @@ class HistoryServiceTest {
     private val bornAs = "net/minecraft/world/waypoints/TrackedWaypoint"
     private val renamedTo = "net/minecraft/world/waypoints/Waypoint"
 
-    private fun addVersion(id: String, yarn: Boolean) = VersionTable.insertAndGetId {
-        it[versionId] = id
-        it[releaseType] = "release"
-        it[indexedAt] = Instant.now().toString()
-        it[hasYarn] = yarn
-        it[hasMojmap] = true
-        it[hasIntermediary] = yarn
-    }.value
+    private fun piglin(mojmap: String, yarn: Boolean) =
+        Fixtures.cls(mojmap, if (yarn) piglinIntermediary else null, if (yarn) piglinYarn else null)
 
-    /** Inserts one Piglin row, with `simple_name` derived the way the indexer derives it. */
-    private fun addPiglin(versionRowId: Int, mojmap: String, yarn: Boolean) = ClassTable.insertAndGetId {
-        it[versionId] = EntityID(versionRowId, VersionTable)
-        it[intermediaryName] = if (yarn) piglinIntermediary else null
-        it[yarnName] = if (yarn) piglinYarn else null
-        it[mojmapName] = mojmap
-        it[simpleName] = (if (yarn) piglinYarn else mojmap).substringAfterLast('/')
-    }
+    private fun plain(id: String) = Fixtures.version(id, yarn = false, intermediary = false)
 
-    private fun addClass(versionRowId: Int, mojmap: String, intermediary: String?) = ClassTable.insertAndGetId {
-        it[versionId] = EntityID(versionRowId, VersionTable)
-        it[intermediaryName] = intermediary
-        it[mojmapName] = mojmap
-        it[simpleName] = mojmap.substringAfterLast('/')
-    }
-
-    private fun seedFourVersions(tmp: Path): Database {
+    private fun seedFourVersions(tmp: Path): IndexFile {
         val db = Fixtures.newDb(tmp)
-        Fixtures.seed_1_21(db)
-        Fixtures.seed_1_21_1(db)
-        transaction(db) {
-            val ids = VersionTable.selectAll().associate { it[VersionTable.versionId] to it[VersionTable.id].value }
-            addPiglin(ids.getValue(Fixtures.V_1_21), oldName, yarn = true)
-            addPiglin(ids.getValue(Fixtures.V_1_21_1), oldName, yarn = true)
-            // Newest holder of the old name, and the one with no intermediary to be followed by.
-            val unobfuscated = addVersion("1.21.1_unobfuscated", yarn = false)
-            addPiglin(unobfuscated, oldName, yarn = false)
-            addClass(unobfuscated, pathNode, null)
+        Fixtures.seed_1_21(db, more = listOf(piglin(oldName, yarn = true)))
+        // Two unrelated classes sharing a simple name, both alive in the newest version.
+        Fixtures.seed_1_21_1(db, more = listOf(piglin(oldName, yarn = true), Fixtures.cls(pathNode, "net/minecraft/class_9")))
+        Fixtures.write(
+            db,
+            // Newest holder of the old name, and the one with no intermediary to be followed by. A class
+            // born after the last mapped version and renamed there has no intermediary on either side,
+            // and the simple name changes, so the two rows share nothing.
+            plain("1.21.1_unobfuscated") to listOf(piglin(oldName, yarn = false), Fixtures.cls(pathNode), Fixtures.cls(bornAs)),
             // The move happens after the last mapped version, so the moved name exists only where
-            // there is no intermediary at all — the real shape of Mojang's unobfuscated releases.
-            val last = addVersion("1.21.2", yarn = false)
-            addPiglin(last, movedName, yarn = false)
-            // Two unrelated classes sharing a simple name, both alive in the newest version.
-            addClass(ids.getValue(Fixtures.V_1_21_1), pathNode, "net/minecraft/class_9")
-            addClass(last, pathNode, null)
-            addClass(last, unrelatedNode, null)
-            // A class born after the last mapped version and renamed there: no intermediary on
-            // either side, and the simple name changes, so the two rows share nothing.
-            addClass(unobfuscated, bornAs, null)
-            addClass(last, renamedTo, null)
-        }
+            // there is no intermediary at all, as in the unobfuscated releases of Mojang.
+            plain("1.21.2") to
+                listOf(piglin(movedName, yarn = false), Fixtures.cls(pathNode), Fixtures.cls(unrelatedNode), Fixtures.cls(renamedTo)),
+        )
         return db
     }
 
@@ -108,23 +71,18 @@ class HistoryServiceTest {
     private val serverLevelName = "net/minecraft/server/level/ServerLevel"
 
     /** Two versions where `Level` declares `getRespawnData` and `ServerLevel` only inherits it. */
-    private fun seedInheritance(tmp: Path): Pair<Database, AppConfig> {
+    private fun seedInheritance(tmp: Path): HistoryService {
+        val config = jarWith(tmp, "1.21.1", header(levelName, "java/lang/Object"), header(serverLevelName, levelName))
+        val classes = listOf(
+            Fixtures.cls(levelName, methods = listOf(Fixtures.member("getRespawnData", "()V"))), Fixtures.cls(serverLevelName),
+        )
         val db = Fixtures.newDb(tmp)
-        transaction(db) {
-            for (v in listOf("1.21", "1.21.1")) {
-                val versionRowId = addVersion(v, yarn = false)
-                val level = addClass(versionRowId, levelName, null).value
-                addClass(versionRowId, serverLevelName, null)
-                MethodTable.insert {
-                    it[versionId] = EntityID(versionRowId, VersionTable)
-                    it[classId] = EntityID(level, ClassTable)
-                    it[mojmapName] = "getRespawnData"
-                    it[obfDesc] = "()V"
-                }
-            }
-        }
-        return db to jarWith(tmp, "1.21.1", header(levelName, "java/lang/Object"), header(serverLevelName, levelName))
+        Fixtures.write(db, plain("1.21") to classes, plain("1.21.1") to classes)
+        return HistoryService(db, JarContents(config, db))
     }
+
+    /** For a history that needs no declarations. */
+    private fun service(db: IndexFile, tmp: Path) = HistoryService(db, Fixtures.jars(jarWith(tmp, "none")))
 
     private fun header(name: String, superName: String): ByteArray {
         val cw = ClassWriter(0)
@@ -157,8 +115,7 @@ class HistoryServiceTest {
 
     @Test
     fun `an inherited member names the supertype that declares it`(@TempDir tmp: Path) {
-        val (db, config) = seedInheritance(tmp)
-        val entry = HistoryService(db, config)
+        val entry = seedInheritance(tmp)
             .history(listOf("$serverLevelName:getRespawnData"), "mojmap", null, null)!!.results.single()
 
         assertEquals("method", entry.type)
@@ -169,8 +126,7 @@ class HistoryServiceTest {
 
     @Test
     fun `a member nothing declares is absent over the range, not an empty history`(@TempDir tmp: Path) {
-        val (db, config) = seedInheritance(tmp)
-        val entry = HistoryService(db, config)
+        val entry = seedInheritance(tmp)
             .history(listOf("$serverLevelName:noSuchThing"), "mojmap", null, null)!!.results.single()
 
         assertEquals("unknown", entry.type)
@@ -180,7 +136,7 @@ class HistoryServiceTest {
 
     @Test
     fun `class history follows a package move and collapses unchanged runs`(@TempDir tmp: Path) {
-        val service = HistoryService(seedFourVersions(tmp))
+        val service = service(seedFourVersions(tmp), tmp)
 
         val entry = service.history(listOf(oldName), "mojmap", null, null)!!.results.single()
         assertEquals("class", entry.type)
@@ -228,27 +184,13 @@ class HistoryServiceTest {
         val hud = "net/minecraft/client/gui/Hud"
         val inGameHud = "net/minecraft/client/gui/hud/InGameHud"
         val db = Fixtures.newDb(tmp)
-        transaction(db) {
-            fun version(id: String, yarn: Boolean) = VersionTable.insertAndGetId {
-                it[versionId] = id
-                it[releaseType] = "release"
-                it[indexedAt] = Instant.now().toString()
-                it[hasYarn] = yarn
-                it[hasMojmap] = true
-                it[hasIntermediary] = true
-            }.value
-            fun cls(versionRowId: Int, mojmap: String, yarn: String?) = ClassTable.insert {
-                it[versionId] = EntityID(versionRowId, VersionTable)
-                it[intermediaryName] = intermediary
-                it[yarnName] = yarn
-                it[mojmapName] = mojmap
-                it[simpleName] = (yarn ?: mojmap).substringAfterLast('/')
-            }
-            cls(version("1.21.11", yarn = true), gui, inGameHud)
-            cls(version("26.1", yarn = false), gui, null)
-            cls(version("26.2", yarn = false), hud, null)
-        }
-        val service = HistoryService(db)
+        Fixtures.write(
+            db,
+            Fixtures.version("1.21.11") to listOf(Fixtures.cls(gui, intermediary, inGameHud)),
+            Fixtures.version("26.1", yarn = false) to listOf(Fixtures.cls(gui, intermediary)),
+            Fixtures.version("26.2", yarn = false) to listOf(Fixtures.cls(hud, intermediary)),
+        )
+        val service = service(db, tmp)
 
         for (query in listOf(gui, hud)) {
             val entry = service.history(listOf(query), "mojmap", null, null)!!.results.single()
@@ -268,7 +210,7 @@ class HistoryServiceTest {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21(db)
         Fixtures.seed_1_21_1(db)
-        val service = HistoryService(db)
+        val service = service(db, tmp)
         val owner = Fixtures.block_1_21_1.yarn
 
         val entry = service.history(listOf("$owner:${Fixtures.getDefaultState.yarn}"), "yarn", null, null)!!.results.single()
@@ -298,7 +240,7 @@ class HistoryServiceTest {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21(db)
         Fixtures.seed_1_21_1(db)
-        val service = HistoryService(db)
+        val service = service(db, tmp)
 
         val entry = service.history(listOf("net/minecraft/Nope"), "mojmap", null, null)!!.results.single()
         assertEquals("unknown", entry.type)
@@ -313,23 +255,11 @@ class HistoryServiceTest {
     @Test
     fun `yarn placeholders do not split a span`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
-        transaction(db) {
-            val v1 = addVersion("1.21", yarn = true)
-            val v2 = addVersion("1.21.1", yarn = true)
-            for ((v, yarn) in listOf(v1 to "method_1", v2 to "method_2")) {
-                val cls = addClass(v, "net/minecraft/Foo", "net/minecraft/class_1").value
-                MethodTable.insert {
-                    it[versionId] = EntityID(v, VersionTable)
-                    it[classId] = EntityID(cls, ClassTable)
-                    it[intermediaryName] = "method_100"
-                    it[intermediaryDesc] = "()V"
-                    it[obfDesc] = "()V"
-                    it[yarnName] = yarn
-                    it[mojmapName] = "doThing"
-                }
-            }
+        for ((version, yarn) in listOf("1.21" to "method_1", "1.21.1" to "method_2")) {
+            val method = Fixtures.member("doThing", "()V", "method_100", "()V", yarn)
+            Fixtures.write(db, Fixtures.version(version) to listOf(Fixtures.cls("net/minecraft/Foo", "net/minecraft/class_1", methods = listOf(method))))
         }
-        val entry = HistoryService(db)
+        val entry = service(db, tmp)
             .history(listOf("net/minecraft/Foo:doThing"), "mojmap", null, null)!!.results.single()
         assertEquals("method", entry.type)
         assertEquals(1, entry.spans.size)
@@ -340,11 +270,8 @@ class HistoryServiceTest {
     @Test
     fun `slash-separated inner class falls back to dollar`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
-        transaction(db) {
-            val v = addVersion("1.21", yarn = true)
-            addClass(v, "net/minecraft/Outer\$Inner", "net/minecraft/class_2")
-        }
-        val service = HistoryService(db)
+        Fixtures.write(db, Fixtures.version("1.21") to listOf(Fixtures.cls("net/minecraft/Outer\$Inner", "net/minecraft/class_2")))
+        val service = service(db, tmp)
         for (q in listOf("net/minecraft/Outer/Inner", "net.minecraft.Outer.Inner")) {
             val entry = service.history(listOf(q), "mojmap", null, null)!!.results.single()
             assertEquals("class", entry.type)
@@ -356,23 +283,11 @@ class HistoryServiceTest {
     @Test
     fun `signature change breaks span without intermediary descriptor and reports mojmap descriptor`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
-        transaction(db) {
-            val v1 = addVersion("1.21", yarn = true)
-            val v2 = addVersion("1.21.1", yarn = true)
-            for ((v, desc) in listOf(v1 to "()V", v2 to "(I)V")) {
-                val cls = addClass(v, "net/minecraft/Bar", "net/minecraft/class_3").value
-                MethodTable.insert {
-                    it[versionId] = EntityID(v, VersionTable)
-                    it[classId] = EntityID(cls, ClassTable)
-                    it[intermediaryName] = "method_200"
-                    it[intermediaryDesc] = null
-                    it[obfDesc] = desc
-                    it[yarnName] = "doOther"
-                    it[mojmapName] = "doOther"
-                }
-            }
+        for ((version, desc) in listOf("1.21" to "()V", "1.21.1" to "(I)V")) {
+            val method = Fixtures.member("doOther", desc, "method_200", yarn = "doOther")
+            Fixtures.write(db, Fixtures.version(version) to listOf(Fixtures.cls("net/minecraft/Bar", "net/minecraft/class_3", methods = listOf(method))))
         }
-        val entry = HistoryService(db)
+        val entry = service(db, tmp)
             .history(listOf("net/minecraft/Bar:doOther"), "mojmap", null, null)!!.results.single()
         assertEquals("method", entry.type)
         assertEquals(2, entry.spans.size)
@@ -382,7 +297,7 @@ class HistoryServiceTest {
 
     @Test
     fun `history route batches queries, honours a version range and rejects bad input`(@TempDir tmp: Path) = testApplication {
-        val service = HistoryService(seedFourVersions(tmp))
+        val service = service(seedFourVersions(tmp), tmp)
         application {
             install(ServerContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
             routing { historyRoutes(service) }

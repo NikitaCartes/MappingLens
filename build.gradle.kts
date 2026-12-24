@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "xyz.nikitacartes.mappinglens"
-version = "13.10"
+version = "14.0"
 
 application {
     mainClass.set("xyz.nikitacartes.mappinglens.ApplicationKt")
@@ -30,9 +30,6 @@ dependencies {
     implementation("io.ktor:ktor-server-swagger")
 
     // Database
-    implementation("org.jetbrains.exposed:exposed-core:0.56.0")
-    implementation("org.jetbrains.exposed:exposed-jdbc:0.56.0")
-    implementation("org.jetbrains.exposed:exposed-dao:0.56.0")
     implementation("org.xerial:sqlite-jdbc:3.47.1.0")
 
     // Mappings

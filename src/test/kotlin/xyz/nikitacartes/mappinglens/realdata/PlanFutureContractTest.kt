@@ -4,25 +4,11 @@ import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
-import xyz.nikitacartes.mappinglens.db.tables.ClassTable
-import xyz.nikitacartes.mappinglens.db.tables.FieldTable
-import xyz.nikitacartes.mappinglens.db.tables.MethodTable
-import xyz.nikitacartes.mappinglens.db.tables.SourceFileTable
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.service.BytecodeService
 import xyz.nikitacartes.mappinglens.service.DiffService
 import xyz.nikitacartes.mappinglens.service.TranslationService
 import xyz.nikitacartes.mappinglens.service.VersionService
-import org.jetbrains.exposed.dao.id.EntityID
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.insert
-import org.jetbrains.exposed.sql.insertAndGetId
-import org.jetbrains.exposed.sql.selectAll
-import org.jetbrains.exposed.sql.transactions.transaction
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.objectweb.asm.ClassWriter
@@ -45,52 +31,13 @@ class PlanFutureContractTest {
     @Test
     fun `file diff reports methodsAdded methodsRemoved fieldsAdded and fieldsRemoved from class members`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
-        Fixtures.seed_1_21(db)
-        Fixtures.seed_1_21_1(db)
-
-        transaction(db) {
-            val fromVersion = versionRowId(Fixtures.V_1_21)
-            val toVersion = versionRowId(Fixtures.V_1_21_1)
-            val fromClass = classRowId(fromVersion, Fixtures.block_1_21_1.yarn)
-            val toClass = classRowId(toVersion, Fixtures.block_1_21_1.yarn)
-
-            SourceFileTable.insert {
-                it[versionId] = EntityID(fromVersion, VersionTable)
-                it[mappingType] = "yarn"
-                it[classId] = EntityID(fromClass, ClassTable)
-                it[relativePath] = "net/minecraft/block/Block.java"
-                it[contentHash] = "from-hash"
-            }
-            SourceFileTable.insert {
-                it[versionId] = EntityID(toVersion, VersionTable)
-                it[mappingType] = "yarn"
-                it[classId] = EntityID(toClass, ClassTable)
-                it[relativePath] = "net/minecraft/block/Block.java"
-                it[contentHash] = "to-hash"
-            }
-            MethodTable.insert {
-                it[versionId] = EntityID(toVersion, VersionTable)
-                it[classId] = EntityID(toClass, ClassTable)
-                it[obfName] = "x"
-                it[obfDesc] = "()V"
-                it[intermediaryName] = "method_added_for_file_diff"
-                it[intermediaryDesc] = "()V"
-                it[yarnName] = "addedForFileDiff"
-                it[mojmapName] = "addedForFileDiff"
-                it[simpleName] = "addedForFileDiff"
-            }
-            FieldTable.insert {
-                it[versionId] = EntityID(toVersion, VersionTable)
-                it[classId] = EntityID(toClass, ClassTable)
-                it[obfName] = "y"
-                it[obfDesc] = "I"
-                it[intermediaryName] = "field_added_for_file_diff"
-                it[intermediaryDesc] = "I"
-                it[yarnName] = "ADDED_FOR_FILE_DIFF"
-                it[mojmapName] = "ADDED_FOR_FILE_DIFF"
-                it[simpleName] = "ADDED_FOR_FILE_DIFF"
-            }
-        }
+        fun block(text: String) = listOf(Fixtures.source("net/minecraft/block/Block.java", text))
+        Fixtures.seed_1_21(db, yarnSources = block("old"))
+        Fixtures.seed_1_21_1(
+            db, yarnSources = block("new"),
+            methods = listOf(Fixtures.member("addedForFileDiff", "()V", "method_added_for_file_diff", "()V", "addedForFileDiff", "x")),
+            fields = listOf(Fixtures.member("ADDED_FOR_FILE_DIFF", "I", "field_added_for_file_diff", "I", "ADDED_FOR_FILE_DIFF", "y")),
+        )
 
         val diff = DiffService(db).diffFiles(Fixtures.V_1_21, Fixtures.V_1_21_1, "yarn", "net/minecraft/block")
         val modified = diff.files.modified.single { it.path == "net/minecraft/block/Block.java" }
@@ -103,7 +50,12 @@ class PlanFutureContractTest {
     @Test
     fun `bytecode output remaps class method and field names into requested namespace`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
-        seedBytecodeMapping(db)
+        val foo = Fixtures.cls(
+            "pkg/moj/Foo", "net/minecraft/class_1", "pkg/Foo", "a",
+            methods = listOf(Fixtures.member("runMoj", "()V", "method_1", "()V", "run", "m")),
+            fields = listOf(Fixtures.member("valueMoj", "I", "field_1", "I", "value", "f")),
+        )
+        Fixtures.write(db, Fixtures.version("1.0") to listOf(foo))
         val artifactStore = tmp.resolve("artifact-store").createDirectories()
         val jarDir = artifactStore.resolve("mc-versions/1.0").createDirectories()
         writeTinyJar(jarDir.resolve("merged-test.jar"))
@@ -152,7 +104,7 @@ class PlanFutureContractTest {
         val yarnRepo = tmp.resolve("yarn-src").createDirectories()
         val mojmapRepo = tmp.resolve("moj-src").createDirectories()
         val dbPath = tmp.resolve("pipeline.db")
-        val db = DatabaseFactory.init(dbPath.toString())
+        val db = Fixtures.openDb(dbPath.toString())
 
         intermediaryDir.resolve("1.0.tiny").writeText(
             "tiny\t2\t0\tofficial\tintermediary\n" +
@@ -187,61 +139,11 @@ class PlanFutureContractTest {
 
         IngestPipeline(config).run()
 
-        val service = TranslationService(db, VersionService(db))
+        val service = TranslationService(db)
         val clientClass = service.translate("pkg/ClientOnly", "yarn", "mojmap", "1.0", "class")
         val serverClass = service.translate("pkg/ServerOnly", "yarn", "mojmap", "1.0", "class")
         assertEquals("pkg/moj/ClientOnly", clientClass?.output?.name)
         assertEquals("pkg/moj/ServerOnly", serverClass?.output?.name)
-    }
-
-    private fun versionRowId(version: String): Int = VersionTable.selectAll()
-        .where { VersionTable.versionId eq version }
-        .single()[VersionTable.id].value
-
-    private fun classRowId(versionRowId: Int, yarnName: String): Int = ClassTable.selectAll()
-        .where { (ClassTable.versionId eq versionRowId) and (ClassTable.yarnName eq yarnName) }
-        .single()[ClassTable.id].value
-
-    private fun seedBytecodeMapping(db: Database) = transaction(db) {
-        val versionRowId = VersionTable.insertAndGetId {
-            it[versionId] = "1.0"
-            it[releaseType] = "release"
-            it[indexedAt] = "now"
-            it[hasYarn] = true
-            it[hasMojmap] = true
-            it[hasIntermediary] = true
-        }.value
-        val classRowId = ClassTable.insertAndGetId {
-            it[versionId] = EntityID(versionRowId, VersionTable)
-            it[obfName] = "a"
-            it[intermediaryName] = "net/minecraft/class_1"
-            it[yarnName] = "pkg/Foo"
-            it[mojmapName] = "pkg/moj/Foo"
-            it[packagePath] = "pkg"
-            it[simpleName] = "Foo"
-        }.value
-        MethodTable.insert {
-            it[versionId] = EntityID(versionRowId, VersionTable)
-            it[classId] = EntityID(classRowId, ClassTable)
-            it[obfName] = "m"
-            it[obfDesc] = "()V"
-            it[intermediaryName] = "method_1"
-            it[intermediaryDesc] = "()V"
-            it[yarnName] = "run"
-            it[mojmapName] = "runMoj"
-            it[simpleName] = "run"
-        }
-        FieldTable.insert {
-            it[versionId] = EntityID(versionRowId, VersionTable)
-            it[classId] = EntityID(classRowId, ClassTable)
-            it[obfName] = "f"
-            it[obfDesc] = "I"
-            it[intermediaryName] = "field_1"
-            it[intermediaryDesc] = "I"
-            it[yarnName] = "value"
-            it[mojmapName] = "valueMoj"
-            it[simpleName] = "value"
-        }
     }
 
     private fun writeTinyJar(jar: Path) {

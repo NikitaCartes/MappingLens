@@ -54,7 +54,7 @@ class ReferenceRoutesTest {
 
         application {
             install(ServerContentNegotiation) { json(Json { ignoreUnknownKeys = true }) }
-            routing { referenceRoutes(ReferenceService(config), VersionService(db)) }
+            routing { referenceRoutes(ReferenceService(Fixtures.jars(config)), VersionService(db)) }
         }
         val client = createClient { install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) } }
 

@@ -46,8 +46,6 @@ fun Route.sourceSearchRoutes(sourceSearchService: SourceSearchService, versionSe
         if (version != null && !call.sourcesComparable(versionService, version, version, namespace)) return@get
         val limit = call.intQuery("limit", 20, 1, 100) ?: return@get
         val offset = call.intQuery("offset", 0, 0, Int.MAX_VALUE) ?: return@get
-        val r = sourceSearchService.search(q, namespace, version, limit, offset)
-        if (r == null) call.respond(HttpStatusCode.NotFound, ApiError("not_found", "The sources are not indexed. Run: mappinglens index", 404))
-        else call.respond(r)
+        call.respond(sourceSearchService.search(q, namespace, version, limit, offset))
     }
 }

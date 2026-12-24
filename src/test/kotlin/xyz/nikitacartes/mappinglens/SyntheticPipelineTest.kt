@@ -26,11 +26,9 @@ import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.OLD
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.PLAIN
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.SNAPSHOT
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.SPINS
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
-import xyz.nikitacartes.mappinglens.db.DeclarationIndexStore
-import xyz.nikitacartes.mappinglens.db.JarStamps
-import xyz.nikitacartes.mappinglens.db.ReferenceIndexStore
-import xyz.nikitacartes.mappinglens.db.SearchIndex
+import xyz.nikitacartes.mappinglens.db.IndexFile
+import xyz.nikitacartes.mappinglens.db.IndexWriter
+import xyz.nikitacartes.mappinglens.db.JarContents
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.ingestion.ResourceIndexer
 import xyz.nikitacartes.mappinglens.service.VersionService
@@ -59,7 +57,6 @@ class SyntheticPipelineTest {
 
     /** Runs the indexer as the `index` command does, and returns the versions that failed. */
     private fun ingest(store: SyntheticStore, references: String = "all", declarations: String = "all"): List<String> {
-        DatabaseFactory.init(store.config.databasePath)
         // Each run of the command is a process of its own, so it starts without remembered jar paths.
         val config = store.config.copy(sources = store.config.sources.copy())
         return IngestPipeline(config).run(references = references, declarations = declarations)
@@ -319,26 +316,21 @@ class SyntheticPipelineTest {
         val own = SyntheticStore(tmp.resolve("rebuilt")).create()
         val path = own.config.databasePath
         ingest(own)
-        fun declared(name: String) = DeclarationIndexStore.openWritable(path).use { conn ->
-            conn.prepareStatement("SELECT 1 FROM decls WHERE version = ? AND ns = 'yarn' AND owner = ?").use { ps ->
-                ps.setString(1, NEW); ps.setString(2, "net/minecraft/entity/$name")
-                ps.executeQuery().use { it.next() }
-            }
+        fun <T> read(block: (IndexFile) -> T): T = IndexFile.open(path).use(block)
+        fun declared(name: String) = read { file ->
+            JarContents(own.config, file).declarations("yarn").use { it.get(NEW, "net/minecraft/entity/$name") != null }
         }
-        fun indexed(name: String) = VersionService(DatabaseFactory.openReadOnly(path)).listClasses(NEW)!!
-            .classes.any { it.yarn == "net/minecraft/entity/$name" }
-        fun callers() = ReferenceIndexStore.openWritable(path).use { conn ->
-            conn.createStatement().use { st ->
-                st.executeQuery("SELECT COUNT(*) FROM refs WHERE version = '$NEW' AND ns = 'yarn'").use { it.next(); it.getInt(1) }
-            }
+        fun indexed(name: String) = read { file -> VersionService(file).listClasses(NEW)!!.classes.any { it.yarn == "net/minecraft/entity/$name" } }
+        fun callers() = read { file ->
+            val index = file.index()
+            index.sets.getValue("refs-yarn").indices.count { index.holds(index.version(NEW)!!, "refs-yarn", it) }
         }
         val before = callers()
         assertTrue(declared("MobEntity") && before > 0)
 
-        // As in a file that an earlier release built: the pairs are marked and carry no stamp.
-        fun dropStamps() {
-            DeclarationIndexStore.openWritable(path).use { c -> c.createStatement().use { it.execute("UPDATE decls_built SET jar = NULL") }; c.commit() }
-            ReferenceIndexStore.openWritable(path).use { c -> c.createStatement().use { it.execute("UPDATE refs_built SET jar = NULL") }; c.commit() }
+        // As when the indexer could not read the jar of a part: the part carries no stamp.
+        fun dropStamps() = IndexFile.open(IndexFile.path(path), writable = true).use { conn ->
+            conn.createStatement().use { it.execute("UPDATE parts SET jar = NULL") }
         }
         dropStamps()
         own.rebuildYarn(NEW, 2, "MobEntity" to "RoamingEntity")
@@ -350,32 +342,9 @@ class SyntheticPipelineTest {
         ingest(own, references = "releases", declarations = "releases")
         assertTrue(declared("WalkerEntity") && !declared("RoamingEntity"), "a pair with a stamp is rebuilt when the jar changed")
         assertEquals(before, callers(), "the references were written again and not added")
-        val stamps = ReferenceIndexStore.openWritable(path).use { JarStamps.read(it, JarStamps.REFERENCES) }
-        assertTrue(stamps.getValue(NEW to "yarn")!!.contains("build3"))
+        val (stamps, version) = IndexWriter(path).use { writer -> writer.stamps("refs-yarn") to writer.versions().single { it.versionId == NEW }.id }
+        assertTrue(stamps.getValue(version)!!.contains("build3"))
         assertTrue(stamps.values.none { it == null })
-    }
-
-    @Test
-    fun `a rebuilt search table lists an override as the first one did`() {
-        val own = SyntheticStore(tmp.resolve("backfill")).create()
-        val path = own.config.databasePath
-        ingest(own, references = "none", declarations = "none")
-        val tables = (1..4).map { "search_v$it" }
-        fun hits() = SearchIndex.openReadOnly(path).use { conn ->
-            tables.map { table ->
-                conn.createStatement().use { st ->
-                    st.executeQuery("SELECT COUNT(*) FROM $table WHERE $table MATCH 'intermediary_name:method_1'")
-                        .use { it.next(); it.getInt(1) }
-                }
-            }
-        }
-        val first = hits()
-        SearchIndex.openWritable(path).use { c ->
-            c.createStatement().use { st -> tables.forEach { st.execute("DROP TABLE $it") } }
-            c.commit()
-        }
-        ingest(own, references = "none", declarations = "none")
-        assertEquals(first, hits())
     }
 
     @Test
@@ -383,6 +352,6 @@ class SyntheticPipelineTest {
         val own = SyntheticStore(tmp.resolve("broken")).create()
         own.breakVersion("1.19")
         assertEquals(listOf("1.19"), ingest(own, references = "none", declarations = "none"))
-        assertTrue(Files.size(Path.of(own.config.databasePath)) > 0)
+        assertTrue(Files.size(IndexFile.path(own.config.databasePath)) > 0)
     }
 }

@@ -53,8 +53,8 @@ class RoutesTest {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
         val versionService = VersionService(db)
-        val searchService = SearchService(db, versionService, Fixtures.dbPath(db))
-        val translationService = TranslationService(db, versionService)
+        val searchService = SearchService(db, Fixtures.jars(Fixtures.config(tmp)))
+        val translationService = TranslationService(db)
         val diffService = DiffService(db)
 
         application {
@@ -127,7 +127,7 @@ class RoutesTest {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
         val versionService = VersionService(db)
-        val translationService = TranslationService(db, versionService)
+        val translationService = TranslationService(db)
 
         application {
             installJson()
@@ -153,7 +153,7 @@ class RoutesTest {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
         val versionService = VersionService(db)
-        val searchService = SearchService(db, versionService, Fixtures.dbPath(db))
+        val searchService = SearchService(db, Fixtures.jars(Fixtures.config(tmp)))
 
         application {
             installJson()
@@ -210,7 +210,7 @@ class RoutesTest {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
         val versionService = VersionService(db)
-        val searchService = SearchService(db, versionService, Fixtures.dbPath(db))
+        val searchService = SearchService(db, Fixtures.jars(Fixtures.config(tmp)))
 
         application {
             installJson()

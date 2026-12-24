@@ -44,14 +44,13 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
 
 ## Requirements
 
-- **JDK 21** (Gradle toolchain). Stack: Kotlin 2.2.20, Ktor 3.2.3, Exposed 0.56, sqlite-jdbc.
+- **JDK 21** (Gradle toolchain). Stack: Kotlin 2.2.20, Ktor 3.2.3, sqlite-jdbc.
 - **Node.js**, for the frontend.
 - **Data on disk:**
   - `index` reads `artifact-store` (with `mappings/`, `mc-versions/`, `decompiled/<version>/`,
     `remapped-mc/<version>/`), plus `yarn`, `mojmap` and `intermediary`.
-  - `serve` needs the index at `database.path` and the search index beside it
-    (`mappinglens.db` gives `mappinglens-search.db`). It exits at startup when either is missing.
-    Without `mappinglens-sources.db`, `/search/source` alone answers `404`.
+  - `serve` needs the index beside `database.path` (`mappinglens.db` gives `mappinglens-index.db`). It
+    exits at startup when the index is missing.
     Source repositories are not needed at startup, but `diff`, `bytecode` and `source` read jars
     from `artifact-store` during the request.
   - `/openapi.*` and `/docs` need the classpath resource `openapi/mappinglens-api.yaml`.
@@ -59,12 +58,11 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
     (`mappinglens-resources.db`), built by `index-resources`. Without them the `/api/v1/resources`
     endpoints answer `404 resources_disabled`.
 
-> **Schema compatibility.** `serve` adds the columns that an index of an earlier version lacks. The
-> values stay null until an `index` run reads the versions again. That run finds the versions that an
-> indexer with another row format wrote. `dev/migrate-version-counts.sql` fills the count columns
-> without a rebuild. An index built before `mappinglens-search.db` carries the old `search_index` table
-> inside the main file: one `index` run builds the per-version tables and drops it, and `VACUUM`
-> then returns 14.9 GB to the file system.
+> **An index of 13.x.** `serve` does not read the files of 13.x. One `index` run builds
+> `mappinglens-index.db` beside them and leaves them as they are, so a server of 13.x can still start on
+> them. When the new server answers, delete `mappinglens.db`, `mappinglens-search.db`,
+> `mappinglens-sources.db`, `mappinglens-refs.db` and `mappinglens-decl.db`. Those files took 50 GB for
+> 555 versions.
 
 ---
 
@@ -77,7 +75,7 @@ overridable through an environment variable.
 |----------------------------------------------------------|-----------------------|-----------------------------------------|--------------------------------------------------------------------------------------|
 | `ktor.deployment.host`                                   | `0.0.0.0`             | `HOST`, `-host`                         | Bind address                                                                         |
 | `ktor.deployment.port`                                   | `8080`                | `PORT`, `-port`                         | Port                                                                                 |
-| `mappinglens.database.path`                              | `data/mappinglens.db` | `MAPPINGLENS_DB_PATH`                   | SQLite index (`serve` opens it read-only; `index` writes it)                         |
+| `mappinglens.database.path`                              | `data/mappinglens.db` | `MAPPINGLENS_DB_PATH`                   | Folder and first part of the name of the index files (`serve` reads them; `index` writes them) |
 | `mappinglens.sources.artifact-store`                     | `data/artifact-store` | `MAPPINGLENS_ARTIFACT_STORE`            | Store root                                                                           |
 | `mappinglens.sources.yarn-repo`                          | `data/yarn`           | `MAPPINGLENS_YARN_REPO`                 | Yarn source (indexing only)                                                          |
 | `mappinglens.sources.mojmap-repo`                        | `data/mojmap`         | `MAPPINGLENS_MOJMAP_REPO`               | Mojmap source (indexing only)                                                        |
@@ -89,16 +87,17 @@ overridable through an environment variable.
 | `mappinglens.indexing.mappings`                          | `"yarn,mojmap"`       | `MAPPINGS`                              | Named mappings the `index` command reads: `yarn`, `mojmap` or both                   |
 | `mappinglens.indexing.only-releases`                     | `false`               | `ONLY_RELEASES`                         | Index the stable releases alone                                                      |
 | `mappinglens.resources.repo`                             | `""` (off)            | `MAPPINGLENS_MCMETA_REPO`               | Clone of `misode/mcmeta`; empty disables the resource explorer                       |
-| `mappinglens.cache.reference-indexes`                    | `8`                   | `CACHE_REFERENCE_INDEXES`               | Reverse-reference indexes held in memory, 34 to 61 MB each                           |
-| `mappinglens.cache.declarations`                         | `4`                   | `CACHE_DECLARATIONS`                    | Declaration graphs held in memory, 10 to 19 MB each, only for versions the declaration index misses |
-| `mappinglens.cache.name-maps`                            | `4`                   | `CACHE_NAME_MAPS`                       | Obfuscated-to-named maps held in memory, 17 to 32 MB per (version, namespace)        |
-| `mappinglens.cache.symbol-solvers`                       | `4`                   | `CACHE_SYMBOL_SOLVERS`                  | JavaParser symbol solvers. Bounds the entry count only, **not** the heap (see below) |
-| `mappinglens.cache.tokens`                               | `500`                 | `CACHE_TOKENS`                          | Resolved token lists, one per (version, class, namespace), 40 KB to 970 KB each      |
+| `mappinglens.cache.reference-indexes`                    | 2 per GB              | `CACHE_REFERENCE_INDEXES`               | Reverse-reference indexes held in memory, 34 to 61 MB each, only for versions the index misses                           |
+| `mappinglens.cache.declarations`                         | 1 per GB              | `CACHE_DECLARATIONS`                    | Declaration graphs held in memory, 10 to 19 MB each, only for versions the index misses |
+| `mappinglens.cache.name-maps`                            | 1 per GB              | `CACHE_NAME_MAPS`                       | Obfuscated-to-named maps held in memory, 17 to 32 MB per (version, namespace)        |
+| `mappinglens.cache.symbol-solvers`                       | 1 per GB              | `CACHE_SYMBOL_SOLVERS`                  | JavaParser symbol solvers. Bounds the entry count only, **not** the heap (see below) |
+| `mappinglens.cache.tokens`                               | 125 per GB            | `CACHE_TOKENS`                          | Resolved token lists, one per (version, class, namespace), 40 KB to 970 KB each      |
 | `mappinglens.cache.paths`                                | `2000`                | `CACHE_PATHS`                           | Resolved jar paths and library jar lists, 19 KB per version                          |
 
-The sizes above are the retained heap of one entry, measured over 1.16.5, 1.21.4 and 1.21.11.
-`reference-indexes` and `declarations` stay empty for every version `mappinglens-refs.db` and
-`mappinglens-decl.db` cover, so a complete index leaves both at zero.
+The sizes above are the retained heap of one entry, measured over 1.16.5, 1.21.4 and 1.21.11. "Per GB"
+counts the gigabytes of the heap (`-Xmx`), so a server with more memory keeps more. `reference-indexes`
+and `declarations` stay empty for every version that the index covers, so a complete index leaves both at
+zero.
 
 `symbol-solvers` is the exception. A solver starts at 12 MB and grows as it resolves classes, reaching
 57 MB after 240 of them with no plateau in that range. Evicting a solver returns none of that:
@@ -118,10 +117,11 @@ and the reference and declaration indexes, and `/versions` then reports that nam
 
 The `cache` block is every limit on what the server keeps in memory between requests. Each of these
 caches is keyed on a version, so it grows with the number of versions a client walks over rather
-than with the request rate; left unbounded, sixteen reference indexes alone reached 1557 MB against
-the 4 GB heap the compose file sets. The counts differ because the entries do, from a resolved jar
+than with the request rate; left unbounded, sixteen reference indexes alone reached 1557 MB.
+The counts differ because the entries do, from a resolved jar
 path to a 61 MB reference index, so raising one trades heap for the work of rebuilding an entry.
-Nothing else is held: the index connections are opened and closed per request.
+The names of all versions are held as well, 0.3 GB for 555 versions, which is not part of the `cache`
+block.
 
 **Ktor plugins:** ContentNegotiation (kotlinx JSON), CallLogging, CORS (`anyHost`, GET and POST,
 `Content-Type`), RateLimit (200 requests per 60 seconds and client on `/api/v1`), StatusPages
@@ -188,7 +188,7 @@ build context for both images is the project root, and volumes are declared in t
 |------------------------------------|-----------------------------------------------------------------|
 | `artifact-store/`                  | GitCraft's artifact store                                       |
 | `repos/yarn`, `repos/mojmap`       | Git repositories of decompiled source                           |
-| `index/mappinglens.db`             | SQLite index, with the other index files beside it              |
+| `index/mappinglens-index.db`       | SQLite index, with the index of the resources beside it        |
 | `mcmeta/`                          | Clone of `misode/mcmeta`, unless `MCMETA_BRANCHES` is empty     |
 | `state/`                           | Update-cycle markers, including the store snapshot `store.files` |
 | `gradle/`                          | Gradle home for the GitCraft runs                               |
@@ -215,8 +215,8 @@ with errors. The `HEALTHCHECK` of the image reads `/health` once `serve` has sta
 counts as healthy during the first index build.
 
 An update of the image runs `index` once. When the row format changed, that run reads every version
-again. That took two hours for 555 versions with 13.8, and the indexer of 13.9 is about 3.5 times as
-fast. `serve` answers from the old rows meanwhile.
+again, which takes about 7 minutes for 555 versions. `serve` answers from the old rows meanwhile. The
+update from 13.x is the exception, because `serve` starts after the first run has built the new index.
 
 Every version is compared, not only recent ones. When no mapping repository has moved and the set
 of unbuildable versions has not changed, the GitCraft run is skipped.
@@ -226,8 +226,8 @@ of unbuildable versions has not changed, the GitCraft run is skipped.
 | `UPDATE_INTERVAL_SECONDS` | `3600`                             | Pause between checks                                             |
 | `MAPPINGS`                | `mojmap yarn`                      | Mappings to build and to index                                   |
 | `ONLY_RELEASES`           | `false`                            | Stable releases alone (GitCraft `--only-stable`)                 |
-| `REFS`                    | `all`                              | Reverse-reference index: `all`, `releases` or `none`             |
-| `DECL`                    | `all`                              | Declaration index: `all`, `releases` or `none`                   |
+| `REFS`                    | `all`                              | Prebuilt references: `all`, `releases` or `none`                 |
+| `DECL`                    | `all`                              | Prebuilt declarations: `all`, `releases` or `none`               |
 | `MCMETA_BRANCHES`         | `assets diff registries atlas`     | mcmeta branches; empty turns the resource explorer off           |
 | `MCMETA_FTS`              | `all`                              | Resource full-text tables: `all`, `content` or `none`            |
 | `MCMETA_URL`              | `https://github.com/misode/mcmeta` | Where the clone comes from                                       |
@@ -235,7 +235,8 @@ of unbuildable versions has not changed, the GitCraft run is skipped.
 | `MAPPINGLENS_*`           | paths under `/data`                | Same variables as outside the container                          |
 | `GITCRAFT_JAVA_OPTS`      | none                               | JVM options for the GitCraft run                                 |
 | `INDEX_JAVA_OPTS`         | none                               | JVM options for `index`                                          |
-| `SERVE_JAVA_OPTS`         | none                               | JVM options for `serve`                                          |
+| `SERVE_MEMORY`            | `8g`                               | Heap of `serve`, at least `1g`                                   |
+| `SERVE_JAVA_OPTS`         | none                               | More JVM options for `serve`                                     |
 
 The build args `GITCRAFT_REPO` and `GITCRAFT_REF` set where GitCraft comes from.
 
@@ -556,8 +557,8 @@ two versions. `moved` pairs a removed site with an added one when both reach exa
 members, matching by method name, then class, then a lone pair. `404` when no requested version has
 a named jar in that namespace.
 
-`exists` reads the version's declarations a class at a time out of `mappinglens-decl.db`, and scans
-the named jar with ASM for a version that file does not cover. The names come from the named jar
+`exists` reads the version's declarations a class at a time from the index, and scans the named jar with
+ASM for a version that the index does not cover. The names come from the named jar
 either way, so descriptors match exactly, without remapping. It accepts up to 2000 keys, returns
 `404` when neither source can answer, and is never cached.
 
@@ -643,47 +644,42 @@ When no clone is configured, or its index was never built, every endpoint answer
 
 ## What the index stores
 
-The SQLite index holds `versions` (metadata, semver order, counts) and unified obf-keyed rows in
-`classes`/`methods`/`fields` (with `presence` in `{both, yarn_only, mojmap_only}` and the access
-flags). It stores no decompiled source, bytecode or git blobs; those are read on demand from the
-read-only store. `versions.inputs` holds the row format and the files that each version was read from.
+`mappinglens-index.db` holds everything but the resource explorer. It stores no decompiled source,
+bytecode or git blobs, which are read on demand from the read-only store.
 
-Five files sit beside it. The reference index and the declaration index hold the name and the size of
-the jar each (version, namespace) was built from. An `index` run rebuilds a pair when its jar changed,
-which a new yarn build causes:
+Two versions share nearly all of their content, so the index stores each content one time and gives it a
+number. A version is a list of numbers. All 555 versions take 1.9 GB, where the five files of 13.x took
+50 GB with one row for each version and class:
 
-- **`mappinglens-search.db`** holds one contentless FTS5 table for each version, named
-  `search_v<version row id>`. FTS5 answers a prefix term by merging the doclists of every term with
-  that prefix over the whole table before any rowid filter narrows it, so one table over all
-  versions read 5.5M postings of `get*` to rank the 13697 of the version asked for. One table per
-  version answers in 24ms instead of 959ms and costs 2% more bytes. The tables are contentless
-  because the server reads no name back out of them: the row identity rides in the rowid and the
-  element kind in its low two bits. 52.3M rows make 5.3 GB, where the single table it replaces held
-  14.9 GB. The file is separate because 526 virtual tables add about 2600 rows to `sqlite_master`,
-  and the server opens a fresh connection per request.
-- **`mappinglens-sources.db`** holds two tables for each namespace: the distinct texts of each source
-  path, by content hash, and a contentless FTS5 table with their words. Most files stay the same from
-  one version to the next, so a text is indexed once. The `source_files` table of the main index tells
-  which versions hold the text. The matching lines come from the decompiled jar. Ten versions take 73
-  MB, and all versions take about 0.8 GB by estimate. With ten versions, a search takes 30 to 340 ms.
-- **`mappinglens-refs.db`** holds one row for each class of each (version, namespace): who
-  references each of its members, deflated. Without it the server scans a version's whole named jar
-  on the first question about that version, at 0.4 to 0.8s and 34 to 61 MB. A row costs 0.7ms cold and
-  0.1ms warm. One row per class rather than per member, because the class is the unit readers ask
-  for and because it deflates 6.8 times where member-sized blobs reach 2.7. `index` builds it for
-  the releases (90 pairs, 1.0 GB, 57s); `-refs=all` covers every version (10.3 GB, 11 minutes) and
-  `-refs=none` skips the step. The file is optional and may be partial: an uncovered version is
-  answered by the scan.
-- **`mappinglens-decl.db`** holds one row for each class of each (version, namespace): its access
-  flags, its direct supertypes, its direct subtypes and every member as `name:descriptor`, deflated.
-  It is what `exists` and `hierarchy` read. Without it each of them scans the version's whole named
-  jar on the first question about that version, at 227 to 318ms, and holds the graph in memory. A
-  row costs 10us and holds nothing. The main index cannot stand in for it: `exists` is keyed on
-  `owner:name:descriptor` in the target namespace and the member tables carry no yarn or mojmap
-  descriptor, and the subtype edges and the access flags exist nowhere but the jar. `index` builds
-  every version by default (4.2 MB a pair, 4.3 GB and 7 minutes for all 526 in both namespaces);
-  `-decl=releases` narrows it and `-decl=none` skips the step. Optional and possibly partial, like
-  the reference index.
+- **`versions`** has one row for each version: the metadata, the semver order, the counts and the files
+  that the version was read from.
+- **`strings`, `classes` and `official`** hold the names. A class has the names of all namespaces, its
+  members, `presence` (`both`, `yarn_only` or `mojmap_only`) and the access flags. The official names
+  are apart, because the obfuscation gives new ones to every version.
+- **`decls`** holds the text of a class for `exists` and `hierarchy`: its access flags, its direct
+  supertypes, its direct subtypes and every member as `name:descriptor`. The names cannot replace this
+  text, because the subtype edges are in the jar alone. `-decl=releases` limits it to the releases, and
+  `-decl=none` skips it.
+- **`refs`** holds the text of a class for `references`: who references each of its members. One row is a
+  class and not a member, because a class is the unit that the readers ask for and because it deflates
+  6.8 times where a member deflates 2.7 times. `index` builds it for the releases, `-refs=all` for every
+  version, and `-refs=none` skips it.
+- **`texts`, `yarn_words` and `mojmap_words`** hold the words of the source files in contentless FTS5
+  tables. The matching lines come from the decompiled jar.
+- **`parts`** has one row for each version and kind of content, with the numbers. The row of a jar also
+  has the name and the size of that jar. An `index` run builds the part again when its jar changed, which
+  a new yarn build causes.
+
+The server reads all names into memory at the start, which takes 1.2 seconds for 555 versions. `search`,
+`translate`, `compare`, `diff` and `history` then answer without a read of the file. `search` ranks the
+names with the same formula as FTS5. The server compares a counter of SQLite at each request, and reads
+the new parts when the indexer has written to the file.
+
+A version without `decls` or `refs` still answers. The server scans the whole named jar on the first
+question about that version, at 0.2 to 0.8 seconds and up to 61 MB.
+
+The index of the resources is a file of its own:
+
 - **`mappinglens-resources.db`**, built by `index-resources`, holds no file content either. Its core
   table is `runs`: one row covers `(path, blob, from_ord, to_ord)`, and the same 199k rows answer
   the tree, the diff, the history and the versions of a search hit. Beside it sit a contentless FTS5

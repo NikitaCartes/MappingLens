@@ -10,7 +10,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.server.testing.testApplication
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
 import java.nio.file.Path
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
@@ -34,19 +33,19 @@ class ApplicationStartupTest {
     fun `application module starts and serves health endpoint`(@TempDir tmp: Path) = testApplication {
         val dbPath = tmp.resolve("mappinglens.db").toString()
         // The stateless server opens a prebuilt index read-only, so create it first.
-        DatabaseFactory.init(dbPath)
+        Fixtures.openDb(dbPath)
         application { module(testConfig(tmp, dbPath), includeDocs = false) }
 
         val response = client.get("/health")
 
         assertEquals(HttpStatusCode.OK, response.status)
-        assertTrue("\"status\": \"ok\"" in response.bodyAsText())
+        assertTrue("\"status\":\"ok\"" in response.bodyAsText())
     }
 
     @Test
     fun `successful api responses cache for an hour, errors and meta do not`(@TempDir tmp: Path) = testApplication {
         val dbPath = tmp.resolve("mappinglens.db").toString()
-        DatabaseFactory.init(dbPath)
+        Fixtures.openDb(dbPath)
         application { module(testConfig(tmp, dbPath), includeDocs = false) }
 
         // An indexer run changes the answer, so nothing here is immutable.

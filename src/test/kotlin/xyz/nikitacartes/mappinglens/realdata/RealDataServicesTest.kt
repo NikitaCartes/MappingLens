@@ -1,5 +1,6 @@
 package xyz.nikitacartes.mappinglens.realdata
 
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.RealDataTestConfig
 import xyz.nikitacartes.mappinglens.service.BytecodeService
@@ -7,7 +8,6 @@ import xyz.nikitacartes.mappinglens.service.DiffService
 import xyz.nikitacartes.mappinglens.service.SearchService
 import xyz.nikitacartes.mappinglens.service.TranslationService
 import xyz.nikitacartes.mappinglens.service.VersionService
-import org.jetbrains.exposed.sql.Database
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -22,7 +22,7 @@ class RealDataServicesTest {
     @BeforeEach
     fun requireRealData() = RealDataTestConfig.assumeAvailable()
 
-    private fun realDb(tmp: Path): Database {
+    private fun realDb(tmp: Path): IndexFile {
         val db = Fixtures.newDb(tmp)
         RealDataTestConfig.seedMappingSlice(db)
         return db
@@ -49,7 +49,7 @@ class RealDataServicesTest {
     @Test
     fun `translation service translates real yarn and mojmap class names across versions`(@TempDir tmp: Path) {
         val db = realDb(tmp)
-        val service = TranslationService(db, VersionService(db))
+        val service = TranslationService(db)
 
         for (case in RealDataTestConfig.blockStateClasses + RealDataTestConfig.itemStackClasses) {
             val toMojmap = service.translate(case.yarn, from = "yarn", to = "mojmap", version = case.version, type = "class")
@@ -67,7 +67,7 @@ class RealDataServicesTest {
     @Test
     fun `translation service translates real Block method and field names`(@TempDir tmp: Path) {
         val db = realDb(tmp)
-        val service = TranslationService(db, VersionService(db))
+        val service = TranslationService(db)
 
         for (member in RealDataTestConfig.defaultStateMethods) {
             val translated = service.translate(
@@ -100,7 +100,7 @@ class RealDataServicesTest {
     @Test
     fun `search service finds real class method and field names in different namespaces`(@TempDir tmp: Path) {
         val db = realDb(tmp)
-        val service = SearchService(db, VersionService(db), Fixtures.dbPath(db))
+        val service = SearchService(db, Fixtures.jars(Fixtures.config(tmp)))
 
         for (case in RealDataTestConfig.blockStateClasses) {
             val byYarn = service.search("BlockState", case.version, type = "class", namespace = "yarn", limit = 20, offset = 0, exact = false)
@@ -136,7 +136,7 @@ class RealDataServicesTest {
     @Test
     fun `search service supports owner member query using real names`(@TempDir tmp: Path) {
         val db = realDb(tmp)
-        val service = SearchService(db, VersionService(db), Fixtures.dbPath(db))
+        val service = SearchService(db, Fixtures.jars(Fixtures.config(tmp)))
         val member = RealDataTestConfig.defaultStateMethods.single { it.version == RealDataTestConfig.V_1_21_1 }
 
         val response = service.search(

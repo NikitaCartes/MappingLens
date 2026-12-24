@@ -1,9 +1,8 @@
 package xyz.nikitacartes.mappinglens.service
 
-import xyz.nikitacartes.mappinglens.config.AppConfig
-import xyz.nikitacartes.mappinglens.config.lruCache
 import xyz.nikitacartes.mappinglens.db.ClassDecl
 import xyz.nikitacartes.mappinglens.db.DeclarationLookup
+import xyz.nikitacartes.mappinglens.db.JarContents
 import xyz.nikitacartes.mappinglens.model.ExistsResponse
 import xyz.nikitacartes.mappinglens.model.ExistsResult
 import xyz.nikitacartes.mappinglens.routes.normalizeKey
@@ -20,21 +19,27 @@ import xyz.nikitacartes.mappinglens.routes.normalizeKey
  * A key that misses also reports the nearest declaration, so one call says what changed instead of
  * only that something did. See [ExistsResult.closest].
  */
-class ExistsService(private val config: AppConfig) {
-
-    /** Whole-jar scans of the versions the declaration index does not cover. */
-    private val fallback = lruCache<Pair<String, String>, Map<String, ClassDecl>>(config.cache.declarations)
+class ExistsService(private val jars: JarContents) {
 
     /** Returns null when the namespace is unsupported or the version has no declarations to read. */
-    fun exists(versionId: String, namespace: String, keys: List<String>): ExistsResponse? {
+    fun exists(versionId: String, namespace: String, keys: List<String>): ExistsResponse? =
+        exists(listOf(versionId), namespace, keys)?.single()?.takeIf { it.reason == null }
+
+    /**
+     * One answer for each version. A version without a jar in this namespace keeps its place, so one
+     * such version does not hide the others. Returns null when the namespace is unsupported.
+     */
+    fun exists(versionIds: List<String>, namespace: String, keys: List<String>): List<ExistsResponse>? {
         if (namespace != "yarn" && namespace != "mojmap") return null
-        DeclarationLookup(config, versionId, namespace, fallback).use { decls ->
-            if (!decls.available) return null
-            return ExistsResponse(versionId, namespace, keys.map { resultFor(it, decls) })
+        return jars.declarations(namespace).use { reader ->
+            versionIds.map { version ->
+                val decls = DeclarationLookup(reader, version)
+                if (decls.available) ExistsResponse(version, namespace, keys.map { resultFor(it, decls) })
+                else ExistsResponse(version, namespace, emptyList(), reason = "no-jar")
+            }
         }
     }
 
-    /** The answer for [query], which can name its owner with dots. The answer repeats it as written. */
     private fun resultFor(query: String, decls: DeclarationLookup): ExistsResult {
         val key = normalizeKey(query)
         val owner = key.substringBefore(':')

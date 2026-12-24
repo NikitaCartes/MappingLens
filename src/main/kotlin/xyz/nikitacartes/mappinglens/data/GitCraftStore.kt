@@ -1,7 +1,7 @@
 package xyz.nikitacartes.mappinglens.data
 
 import xyz.nikitacartes.mappinglens.config.AppConfig
-import xyz.nikitacartes.mappinglens.db.JarStamps
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.ingestion.CorrespondenceResolver
 import xyz.nikitacartes.mappinglens.ingestion.JarDeclarations
 import xyz.nikitacartes.mappinglens.ingestion.MojmapMerge
@@ -298,7 +298,7 @@ class GitCraftStore(
         val src = resolve(version)
         val files = listOfNotNull(src.intermediary, src.unobfuscatedIntermediary, src.yarn, officialJar(src)) +
             src.mojmaps + mappings.mapNotNull { decompiledJar(version, it) }
-        return files.mapTo(sortedSetOf("format $INDEX_FORMAT"), JarStamps::of)
+        return files.mapTo(sortedSetOf("format $INDEX_FORMAT"), IndexFile::stamp)
     }
 
     // ---------------------------------------------------------------- parse convenience

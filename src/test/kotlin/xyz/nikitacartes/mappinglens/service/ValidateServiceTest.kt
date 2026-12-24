@@ -1,5 +1,6 @@
 package xyz.nikitacartes.mappinglens.service
 
+import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
@@ -96,7 +97,7 @@ class ValidateServiceTest {
         search = SearchConfig(maxResults = 100, defaultResults = 20),
     )
 
-    private fun service(tmp: Path) = config(tmp).let { ValidateService(it, ReferenceService(it)) }
+    private fun service(tmp: Path) = config(tmp).let { ValidateService(it, ReferenceService(Fixtures.jars(it))) }
 
     private fun target(id: String, method: String, descriptor: String?, at: ValidateAt? = null) =
         ValidateTarget(id, "Caller", method, descriptor, at)

@@ -3,24 +3,11 @@ package xyz.nikitacartes.mappinglens
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
-import xyz.nikitacartes.mappinglens.db.tables.ClassTable
-import xyz.nikitacartes.mappinglens.db.tables.FieldTable
-import xyz.nikitacartes.mappinglens.db.tables.MethodTable
-import xyz.nikitacartes.mappinglens.db.tables.SourceFileTable
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
-import xyz.nikitacartes.mappinglens.ingestion.Hashing
-import xyz.nikitacartes.mappinglens.ingestion.Names
-import org.jetbrains.exposed.dao.id.EntityID
-import xyz.nikitacartes.mappinglens.db.SearchIndex
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.insertAndGetId
-import org.jetbrains.exposed.sql.transactions.TransactionManager
-import org.jetbrains.exposed.sql.transactions.transaction
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.time.Instant
 
 /**
  * Centralized real-data paths and stable fixtures used by integration tests.
@@ -316,39 +303,19 @@ object RealDataTestConfig {
 
     fun jarDirFor(version: String): Path = minecraftVersionsDir.resolve(version)
 
-    fun seedMappingSlice(db: Database, seededVersions: List<String> = versions) {
-        val search = SearchIndex.openWritable(Fixtures.dbPath(db))
-        search.use {
-        transaction(db) {
-            for (version in seededVersions) {
-                val versionRowId = VersionTable.insertAndGetId {
-                    it[versionId] = version
-                    it[releaseType] = "release"
-                    it[indexedAt] = Instant.now().toString()
-                    it[hasYarn] = true
-                    it[hasMojmap] = true
-                    it[hasIntermediary] = true
-                }.value
-
-                SearchIndex.createTable(search, versionRowId)
-
-                val classIds = mutableMapOf<String, Int>()
-                classCases.filter { it.version == version }.forEach { cls ->
-                    classIds[cls.intermediary] = insertClass(search, versionRowId, cls)
-                }
-
-                memberCases.filter { it.version == version }.forEach { member ->
-                    val ownerId = classIds.getValue(member.ownerIntermediary)
-                    when (member.kind) {
-                        "method" -> insertMethod(search, versionRowId, ownerId, member)
-                        "field" -> insertField(search, versionRowId, ownerId, member)
-                    }
-                }
-
-                insertSourceRows(versionRowId)
-                search.commit()
+    fun seedMappingSlice(db: IndexFile, seededVersions: List<String> = versions) {
+        for (version in seededVersions) {
+            val classes = classCases.filter { it.version == version }.map { cls ->
+                fun members(kind: String) = memberCases
+                    .filter { it.version == version && it.kind == kind && it.ownerIntermediary == cls.intermediary }
+                    .map { Fixtures.member(it.mojmapName, it.obfDesc, it.intermediaryName, it.intermediaryDesc, it.yarnName, it.obfName) }
+                Fixtures.cls(cls.mojmap, cls.intermediary, cls.yarn, cls.obf, members("method"), members("field"))
             }
-        }
+            val sources = sourceCases.groupBy { it.namespace }.mapValues { (namespace, cases) ->
+                val root = if (namespace == "mojmap") mojmapRepo else yarnRepo
+                cases.filter { Files.exists(it.file(root)) }.map { Fixtures.source(it.relativePath, Files.readString(it.file(root))) }
+            }
+            Fixtures.write(db, Fixtures.version(version), classes, sources)
         }
     }
 
@@ -364,106 +331,4 @@ object RealDataTestConfig {
         mappingFilesDir,
         minecraftVersionsDir,
     )
-
-    private fun insertClass(search: java.sql.Connection, versionRowId: Int, cls: RealClassCase): Int {
-        val id = ClassTable.insertAndGetId {
-            it[versionId] = EntityID(versionRowId, VersionTable)
-            it[obfName] = cls.obf
-            it[intermediaryName] = cls.intermediary
-            it[yarnName] = cls.yarn
-            it[mojmapName] = cls.mojmap
-            it[packagePath] = Names.packagePath(cls.yarn)
-            it[simpleName] = Names.simpleName(cls.yarn)
-        }.value
-        insertFts(
-            search = search,
-            elementType = "class",
-            elementId = id,
-            versionRowId = versionRowId,
-            yarn = cls.yarn,
-            mojmap = cls.mojmap,
-            intermediary = cls.intermediary,
-            obf = cls.obf,
-            simpleName = Names.simpleName(cls.yarn),
-        )
-        return id
-    }
-
-    private fun insertMethod(search: java.sql.Connection, versionRowId: Int, ownerId: Int, member: RealMemberCase) {
-        val id = MethodTable.insertAndGetId {
-            it[versionId] = EntityID(versionRowId, VersionTable)
-            it[classId] = EntityID(ownerId, ClassTable)
-            it[obfName] = member.obfName
-            it[obfDesc] = member.obfDesc
-            it[intermediaryName] = member.intermediaryName
-            it[intermediaryDesc] = member.intermediaryDesc
-            it[yarnName] = member.yarnName
-            it[mojmapName] = member.mojmapName
-            it[simpleName] = member.yarnName
-        }.value
-        insertFts(
-            search = search,
-            elementType = "method",
-            elementId = id,
-            versionRowId = versionRowId,
-            yarn = "${member.ownerYarn}#${member.yarnName}",
-            mojmap = "${member.ownerMojmap}#${member.mojmapName}",
-            intermediary = "${member.ownerIntermediary}#${member.intermediaryName}",
-            obf = "${member.ownerObf}#${member.obfName}",
-            simpleName = member.yarnName,
-        )
-    }
-
-    private fun insertField(search: java.sql.Connection, versionRowId: Int, ownerId: Int, member: RealMemberCase) {
-        val id = FieldTable.insertAndGetId {
-            it[versionId] = EntityID(versionRowId, VersionTable)
-            it[classId] = EntityID(ownerId, ClassTable)
-            it[obfName] = member.obfName
-            it[obfDesc] = member.obfDesc
-            it[intermediaryName] = member.intermediaryName
-            it[intermediaryDesc] = member.intermediaryDesc
-            it[yarnName] = member.yarnName
-            it[mojmapName] = member.mojmapName
-            it[simpleName] = member.yarnName
-        }.value
-        insertFts(
-            search = search,
-            elementType = "field",
-            elementId = id,
-            versionRowId = versionRowId,
-            yarn = "${member.ownerYarn}#${member.yarnName}",
-            mojmap = "${member.ownerMojmap}#${member.mojmapName}",
-            intermediary = "${member.ownerIntermediary}#${member.intermediaryName}",
-            obf = "${member.ownerObf}#${member.obfName}",
-            simpleName = member.yarnName,
-        )
-    }
-
-    private fun insertSourceRows(versionRowId: Int) {
-        for (sourceCase in sourceCases) {
-            val root = if (sourceCase.namespace == "mojmap") mojmapRepo else yarnRepo
-            val file = sourceCase.file(root)
-            if (!Files.exists(file)) continue
-            SourceFileTable.insertAndGetId {
-                it[versionId] = EntityID(versionRowId, VersionTable)
-                it[mappingType] = sourceCase.namespace
-                it[relativePath] = sourceCase.relativePath
-                it[contentHash] = Hashing.sha256(file)
-            }
-        }
-    }
-
-    private fun insertFts(
-        search: java.sql.Connection,
-        elementType: String,
-        elementId: Int,
-        versionRowId: Int,
-        yarn: String?,
-        mojmap: String?,
-        intermediary: String?,
-        obf: String?,
-        simpleName: String?,
-    ) = SearchIndex.insertRows(search, versionRowId, elementType, listOf(elementId)) {
-        SearchIndex.Names(yarn, mojmap, intermediary, obf, simpleName)
-    }
 }

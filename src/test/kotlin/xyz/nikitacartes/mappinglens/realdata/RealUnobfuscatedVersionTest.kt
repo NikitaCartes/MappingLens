@@ -1,12 +1,10 @@
 package xyz.nikitacartes.mappinglens.realdata
 
+import xyz.nikitacartes.mappinglens.Fixtures
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.RealDataTestConfig
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
-import xyz.nikitacartes.mappinglens.db.DatabaseFactory
-import xyz.nikitacartes.mappinglens.db.tables.ClassTable
-import xyz.nikitacartes.mappinglens.db.tables.SourceFileTable
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
 import xyz.nikitacartes.mappinglens.ingestion.IngestPipeline
 import xyz.nikitacartes.mappinglens.model.DiffResponse
 import xyz.nikitacartes.mappinglens.model.SourceResponse
@@ -30,11 +28,6 @@ import io.ktor.server.plugins.contentnegotiation.ContentNegotiation as ServerCN
 import io.ktor.server.routing.routing
 import io.ktor.server.testing.testApplication
 import kotlinx.serialization.json.Json
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.SqlExpressionBuilder.eq
-import org.jetbrains.exposed.sql.and
-import org.jetbrains.exposed.sql.selectAll
-import org.jetbrains.exposed.sql.transactions.transaction
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
@@ -59,7 +52,7 @@ class RealUnobfuscatedVersionTest {
     private val to = "26.1.1"
 
     private lateinit var tmp: Path
-    private lateinit var db: Database
+    private lateinit var db: IndexFile
     private lateinit var config: AppConfig
 
     @BeforeAll
@@ -75,7 +68,7 @@ class RealUnobfuscatedVersionTest {
 
         tmp = Files.createTempDirectory("ml-unobf-")
         val dbPath = tmp.resolve("ml.db")
-        db = DatabaseFactory.init(dbPath.toString())
+        db = Fixtures.openDb(dbPath.toString())
         config = AppConfig(
             databasePath = dbPath.toString(),
             sources = RealDataTestConfig.sourcesConfig(),
@@ -83,11 +76,7 @@ class RealUnobfuscatedVersionTest {
             search = SearchConfig(maxResults = 200, defaultResults = 50),
         )
         IngestPipeline(config).run()
-        transaction(db) {
-            val rows = VersionTable.selectAll().where { VersionTable.versionId inList listOf(from, to) }
-                .map { "${it[VersionTable.versionId]} hasMojmap=${it[VersionTable.hasMojmap]}" }
-            check(rows.size == 2) { "DIAG db: rows=$rows" }
-        }
+        check(listOf(from, to).all { db.index().version(it) != null }) { "DIAG db: ${db.index().versions}" }
     }
 
     private fun Application.installRoutes() {
@@ -95,7 +84,7 @@ class RealUnobfuscatedVersionTest {
         val versionService = VersionService(db)
         routing {
             versionRoutes(versionService)
-            translationRoutes(TranslationService(db, versionService))
+            translationRoutes(TranslationService(db))
             diffRoutes(DiffService(db, config), VersionService(db))
             bytecodeRoutes(BytecodeService(config, db))
         }
@@ -126,22 +115,12 @@ class RealUnobfuscatedVersionTest {
             Files.isDirectory(RealDataTestConfig.unobfuscatedIntermediary),
             "unobfuscated-intermediary repository missing",
         )
-        transaction(db) {
-            val versionRowId = VersionTable.selectAll().where { VersionTable.versionId eq from }
-                .single()[VersionTable.id].value
-            // `com/mojang/math/Axis` is class_7833 in 1.21.11 as well: the chain is continuous, so a
-            // history query crosses the unobfuscated boundary on the intermediary name alone.
-            val row = ClassTable.selectAll()
-                .where { (ClassTable.versionId eq versionRowId) and (ClassTable.mojmapName eq "com/mojang/math/Axis") }
-                .single()
-            assertEquals("net/minecraft/class_7833", row[ClassTable.intermediaryName])
-
-            val named = ClassTable.selectAll()
-                .where { (ClassTable.versionId eq versionRowId) and ClassTable.intermediaryName.isNotNull() }
-                .count()
-            val total = ClassTable.selectAll().where { ClassTable.versionId eq versionRowId }.count()
-            assertTrue(named > total * 9 / 10, "expected most classes named, got $named of $total")
-        }
+        // `com/mojang/math/Axis` is class_7833 in 1.21.11 as well: the chain is continuous, so a
+        // history query crosses the unobfuscated boundary on the intermediary name alone.
+        val names = db.index().names(from)!!
+        assertEquals("net/minecraft/class_7833", names.classNamed("mojmap", "com/mojang/math/Axis")!!.intermediary)
+        val named = names.classes.count { it.intermediary != null }
+        assertTrue(named > names.size * 9 / 10, "expected most classes named, got $named of ${names.size}")
     }
 
     @Test
@@ -193,22 +172,12 @@ class RealUnobfuscatedVersionTest {
         assertEquals(HttpStatusCode.UnprocessableEntity, reverse.status)
     }
 
-    private fun hasYarn(version: String): Boolean = transaction(db) {
-        VersionTable.selectAll().where { VersionTable.versionId eq version }.single()[VersionTable.hasYarn]
-    }
+    private fun hasYarn(version: String): Boolean = db.index().version(version)!!.hasYarn
 
-    private fun pickSourceClass(version: String): String = transaction(db) {
-        val versionRowId = VersionTable.selectAll().where { VersionTable.versionId eq version }
-            .single()[VersionTable.id].value
-        val row = SourceFileTable.innerJoin(ClassTable)
-            .selectAll()
-            .where {
-                (SourceFileTable.versionId eq versionRowId) and
-                    (SourceFileTable.mappingType eq "mojmap") and
-                    (ClassTable.mojmapName.isNotNull())
-            }
-            .limit(1)
-            .single()
-        row[ClassTable.mojmapName]!!
+    private fun pickSourceClass(version: String): String {
+        val index = db.index()
+        return index.textPaths.indices.filter { index.holds(index.version(version)!!, "sources-mojmap", it) }
+            .map { index.strings[index.textPaths[it]]!!.removeSuffix(".java") }
+            .first { index.names(version)!!.classNamed("mojmap", it) != null }
     }
 }

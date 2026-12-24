@@ -33,7 +33,7 @@ class CompareRoutesTest {
         Fixtures.seed_1_21_1(db)
         application {
             installJson()
-            routing { compareRoutes(CompareService(db, VersionService(db))) }
+            routing { compareRoutes(CompareService(db)) }
         }
         val client = createClient { install(ContentNegotiation) { json(Json { ignoreUnknownKeys = true }) } }
 

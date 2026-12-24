@@ -4,19 +4,12 @@ import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
-import xyz.nikitacartes.mappinglens.db.tables.ClassTable
-import xyz.nikitacartes.mappinglens.db.tables.VersionTable
-import org.jetbrains.exposed.dao.id.EntityID
-import org.jetbrains.exposed.sql.Database
-import org.jetbrains.exposed.sql.insertAndGetId
-import org.jetbrains.exposed.sql.transactions.transaction
 import org.junit.jupiter.api.io.TempDir
 import org.objectweb.asm.ClassReader
 import org.objectweb.asm.ClassWriter
 import org.objectweb.asm.Opcodes.*
 import java.nio.file.Files
 import java.nio.file.Path
-import java.time.Instant
 import java.util.jar.JarOutputStream
 import java.util.zip.ZipEntry
 import kotlin.test.Test
@@ -66,26 +59,6 @@ class BodyHashServiceTest {
         search = SearchConfig(maxResults = 100, defaultResults = 20),
     )
 
-    private fun addVersion(db: Database, id: String) = transaction(db) {
-        VersionTable.insertAndGetId {
-            it[versionId] = id
-            it[releaseType] = "release"
-            it[indexedAt] = Instant.now().toString()
-            it[hasYarn] = true
-            it[hasMojmap] = true
-            it[hasIntermediary] = true
-        }.value
-    }
-
-    private fun addClass(db: Database, versionRowId: Int, mojmap: String, intermediary: String) = transaction(db) {
-        ClassTable.insertAndGetId {
-            it[versionId] = EntityID(versionRowId, VersionTable)
-            it[mojmapName] = mojmap
-            it[intermediaryName] = intermediary
-            it[simpleName] = mojmap.substringAfterLast('/')
-        }
-    }
-
     @Test
     fun `an unchanged body keeps its hash, and a changed one breaks the span`(@TempDir tmp: Path) {
         val store = tmp.resolve("artifact-store")
@@ -122,8 +95,11 @@ class BodyHashServiceTest {
         jarFor(store, "1.21", caller(1, "OldName"))
         jarFor(store, "1.21.1", caller(1, "NewName"))
         val db = Fixtures.newDb(tmp)
-        addClass(db, addVersion(db, "1.21"), "OldName", "net/minecraft/class_1")
-        addClass(db, addVersion(db, "1.21.1"), "NewName", "net/minecraft/class_1")
+        Fixtures.write(
+            db,
+            Fixtures.version("1.21") to listOf(Fixtures.cls("OldName", "net/minecraft/class_1")),
+            Fixtures.version("1.21.1") to listOf(Fixtures.cls("NewName", "net/minecraft/class_1")),
+        )
         val service = BodyHashService(config(tmp), db)
         val versions = listOf("1.21", "1.21.1")
 

@@ -1,5 +1,6 @@
 package xyz.nikitacartes.mappinglens.db
 
+import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
@@ -25,11 +26,11 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * The declaration index and the whole-jar scan it replaces must answer alike, since a version the
- * file does not cover falls back to the scan. Every test here builds the same three-class jar and
+ * The declarations of the index and the scan of the whole jar must answer alike, since a version that
+ * the index does not cover falls back to the scan. Every test here builds the same three-class jar and
  * asks it both ways.
  */
-class DeclarationIndexStoreTest {
+class DeclarationsTest {
 
     private companion object {
         const val VERSION = "1.21.1"
@@ -65,7 +66,7 @@ class DeclarationIndexStoreTest {
 
     @Test
     fun `scan reads the header, the members and the subtype edges`(@TempDir tmp: Path) {
-        val classes = DeclarationIndexStore.scan(jarOf(tmp).toFile())
+        val classes = Declarations.scan(jarOf(tmp).toFile())
 
         assertEquals(setOf("A", "I", "B", "C"), classes.keys)
         val b = classes.getValue("B")
@@ -82,80 +83,40 @@ class DeclarationIndexStoreTest {
         assertTrue(classes.getValue("A").access and ACC_ABSTRACT != 0)
     }
 
+    private fun write(db: IndexFile, content: Map<String, ClassDecl>) = Fixtures.writer(db).use { writer ->
+        if (writer.versions().isEmpty()) writer.writeVersion(Fixtures.version(VERSION), emptyList(), emptyMap())
+        writer.writeOwners(writer.versions().single().id, "decls", NS, "jar", content.mapValues { Declarations.encode(it.value) })
+    }
+
     @Test
     fun `a stored class comes back as it was scanned`(@TempDir tmp: Path) {
-        val db = tmp.resolve("mappinglens.db").toString()
-        val scanned = DeclarationIndexStore.scan(jarOf(tmp).toFile())
+        // `<init>` opens with a character that the text must not read as a prefix.
+        val stored = Declarations.scan(jarOf(tmp).toFile()) + mapOf(
+            "Bare" to ClassDecl(access = 0, supertypes = emptyList(), subtypes = emptyList(), members = emptyList()),
+            "Init" to ClassDecl(0, listOf("A"), listOf("C"), listOf("<init>:()V", "<clinit>:()V")),
+        )
+        val db = Fixtures.newDb(tmp)
+        write(db, stored)
 
-        DeclarationIndexStore.openWritable(db).use { conn ->
-            DeclarationIndexStore.write(conn, VERSION, NS, scanned)
-            conn.commit()
+        JarContents(configFor(tmp), db).declarations(NS).use { reader ->
+            assertTrue(reader.covers(VERSION))
+            for ((owner, decl) in stored) assertEquals(decl, reader.get(VERSION, owner), owner)
+            assertNull(reader.get(VERSION, "Absent"))
+            assertNull(reader.get("1.21.2", "B"), "another version")
         }
-
-        DeclarationIndexStore.openReadOnly(db)!!.use { conn ->
-            assertEquals(setOf(VERSION to NS), DeclarationIndexStore.built(conn))
-            DeclarationIndexStore.readStatement(conn).use { ps ->
-                for ((owner, decl) in scanned) {
-                    assertEquals(decl, DeclarationIndexStore.read(ps, VERSION, NS, owner), owner)
-                }
-                assertNull(DeclarationIndexStore.read(ps, VERSION, NS, "Absent"))
-                assertNull(DeclarationIndexStore.read(ps, "1.21.2", NS, "B"), "another version")
-                assertNull(DeclarationIndexStore.read(ps, VERSION, "yarn", "B"), "another namespace")
-            }
-        }
-    }
-
-    @Test
-    fun `a class with no member and no supertype survives the round trip`(@TempDir tmp: Path) {
-        val db = tmp.resolve("mappinglens.db").toString()
-        val bare = ClassDecl(access = 0, supertypes = emptyList(), subtypes = emptyList(), members = emptyList())
-        DeclarationIndexStore.openWritable(db).use { conn ->
-            DeclarationIndexStore.write(conn, VERSION, NS, mapOf("Bare" to bare))
-            conn.commit()
-        }
-        DeclarationIndexStore.openReadOnly(db)!!.use { conn ->
-            DeclarationIndexStore.readStatement(conn).use { ps ->
-                assertEquals(bare, DeclarationIndexStore.read(ps, VERSION, NS, "Bare"))
-            }
-        }
-    }
-
-    @Test
-    fun `constructor names survive the round trip`(@TempDir tmp: Path) {
-        // `<init>` opens with a character the encoding must not read as a prefix.
-        val db = tmp.resolve("mappinglens.db").toString()
-        val decl = ClassDecl(0, listOf("A"), listOf("C"), listOf("<init>:()V", "<clinit>:()V"))
-        DeclarationIndexStore.openWritable(db).use { conn ->
-            DeclarationIndexStore.write(conn, VERSION, NS, mapOf("B" to decl))
-            conn.commit()
-        }
-        DeclarationIndexStore.openReadOnly(db)!!.use { conn ->
-            DeclarationIndexStore.readStatement(conn).use { ps ->
-                assertEquals(decl, DeclarationIndexStore.read(ps, VERSION, NS, "B"))
-            }
-        }
+        JarContents(configFor(tmp), db).declarations("yarn").use { assertNull(it.get(VERSION, "B"), "another namespace") }
     }
 
     @Test
     fun `rebuilding a version replaces what was there`(@TempDir tmp: Path) {
-        val db = tmp.resolve("mappinglens.db").toString()
         val decl = ClassDecl(0, emptyList(), emptyList(), emptyList())
-        DeclarationIndexStore.openWritable(db).use { conn ->
-            DeclarationIndexStore.write(conn, VERSION, NS, mapOf("Gone" to decl))
-            DeclarationIndexStore.write(conn, VERSION, NS, mapOf("Kept" to decl))
-            conn.commit()
+        val db = Fixtures.newDb(tmp)
+        write(db, mapOf("Gone" to decl))
+        write(db, mapOf("Kept" to decl))
+        JarContents(configFor(tmp), db).declarations(NS).use { reader ->
+            assertNull(reader.get(VERSION, "Gone"))
+            assertNotNull(reader.get(VERSION, "Kept"))
         }
-        DeclarationIndexStore.openReadOnly(db)!!.use { conn ->
-            DeclarationIndexStore.readStatement(conn).use { ps ->
-                assertNull(DeclarationIndexStore.read(ps, VERSION, NS, "Gone"))
-                assertNotNull(DeclarationIndexStore.read(ps, VERSION, NS, "Kept"))
-            }
-        }
-    }
-
-    @Test
-    fun `no file means no connection, and the reader falls back to scanning`(@TempDir tmp: Path) {
-        assertNull(DeclarationIndexStore.openReadOnly(tmp.resolve("mappinglens.db").toString()))
     }
 
     @Test
@@ -208,25 +169,20 @@ class DeclarationIndexStoreTest {
         assertNull(HierarchyService(withIndex(tmp)).hierarchy(VERSION, "Nope", NS))
     }
 
-    /** A config whose database path has a declaration index beside it, holding the whole jar. */
-    private fun withIndex(tmp: Path): AppConfig {
-        val config = configFor(tmp, tmp.resolve("with-index/mappinglens.db"))
-        if (!DeclarationIndexStore.exists(config.databasePath)) {
-            DeclarationIndexStore.openWritable(config.databasePath).use { conn ->
-                DeclarationIndexStore.write(conn, VERSION, NS, DeclarationIndexStore.scan(jarOf(tmp).toFile()))
-                conn.commit()
-            }
-        }
-        return config
+    /** Contents that come from an index, which holds the whole jar. */
+    private fun withIndex(tmp: Path): JarContents {
+        val db = Fixtures.newDb(tmp)
+        write(db, Declarations.scan(jarOf(tmp).toFile()))
+        return JarContents(configFor(tmp), db)
     }
 
-    /** A config with no declaration index, so every read falls back to the jar scan. */
-    private fun withoutIndex(tmp: Path): AppConfig = configFor(tmp, tmp.resolve("no-index/mappinglens.db"))
+    /** Contents without an index, so every read falls back to the scan of the jar. */
+    private fun withoutIndex(tmp: Path): JarContents = Fixtures.jars(configFor(tmp))
 
-    private fun configFor(tmp: Path, databasePath: Path): AppConfig {
+    private fun configFor(tmp: Path): AppConfig {
         jarOf(tmp)
         return AppConfig(
-            databasePath = databasePath.toString(),
+            databasePath = tmp.resolve("no-index/mappinglens.db").toString(),
             sources = SourcesConfig(
                 yarnRepo = tmp.toString(),
                 mojmapRepo = tmp.toString(),

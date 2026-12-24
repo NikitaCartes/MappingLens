@@ -27,7 +27,7 @@ class TranslationBatchTest {
     fun `translates a member key whole, descriptor included`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
-        val service = TranslationService(db, VersionService(db))
+        val service = TranslationService(db)
 
         val keys = listOf(
             "net/minecraft/block/Block",
@@ -56,7 +56,7 @@ class TranslationBatchTest {
     fun `reports nothing for a descriptor that matches no overload`(@TempDir tmp: Path) {
         val db = Fixtures.newDb(tmp)
         Fixtures.seed_1_21_1(db)
-        val service = TranslationService(db, VersionService(db))
+        val service = TranslationService(db)
 
         val key = "net/minecraft/block/Block:getDefaultState:(I)V"
         assertNull(service.translateBatch(Fixtures.V_1_21_1, "yarn", "mojmap", listOf(key))!!.results.single().translated)
