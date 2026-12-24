@@ -5,12 +5,12 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
+import xyz.nikitacartes.mappinglens.db.IndexFile
 import xyz.nikitacartes.mappinglens.db.ResourceIndex
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Paths
 import java.sql.Connection
-import java.sql.DriverManager
 
 /**
  * Builds `mappinglens-resources.db` from a clone of `misode/mcmeta`.
@@ -161,19 +161,12 @@ class ResourceIndexer(
     }
 
     private fun readIndexedVersionIds(): Set<String> {
-        val main = Paths.get(databasePath).toAbsolutePath()
+        val main = IndexFile.path(databasePath)
         if (!Files.exists(main)) {
             log.warn("Main index {} not found; resource versions get no MappingLens version id", main)
             return emptySet()
         }
-        val url = "jdbc:sqlite:${main.toString().replace('\\', '/')}"
-        return DriverManager.getConnection(url).use { conn ->
-            conn.createStatement().use { st ->
-                st.executeQuery("SELECT version_id FROM versions").use { rs ->
-                    buildSet { while (rs.next()) add(rs.getString(1)) }
-                }
-            }
-        }
+        return IndexFile.open(main, writable = false).use(IndexFile::versions).mapTo(HashSet()) { it.versionId }
     }
 
     private fun writeVersions(conn: Connection, ordered: List<Version>, canonical: Map<String, String>) {

@@ -3,6 +3,14 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [14.3]
+
+An update of the image builds the resource index again, so no step is needed.
+
+### Fixed
+- `index-resources` read the known versions from the `mappinglens.db` of 13.x. A version that came after
+  the update to 14.0 got no `versionId` in `/resources/versions`. Without the old file, no version got one.
+
 ## [14.2]
 
 The indexes are the same, so no reindex is needed.

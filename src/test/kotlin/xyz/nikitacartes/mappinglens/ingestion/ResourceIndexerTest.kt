@@ -2,10 +2,12 @@ package xyz.nikitacartes.mappinglens.ingestion
 
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import xyz.nikitacartes.mappinglens.Fixtures
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.config.ResourcesConfig
 import xyz.nikitacartes.mappinglens.config.SearchConfig
 import xyz.nikitacartes.mappinglens.config.SourcesConfig
+import xyz.nikitacartes.mappinglens.db.IndexWriter
 import xyz.nikitacartes.mappinglens.db.ResourceIndex
 import xyz.nikitacartes.mappinglens.service.ResourceService
 import java.nio.file.Files
@@ -150,11 +152,16 @@ class ResourceIndexerTest {
             Files.delete(repo.resolve("a-b/y.txt"))
         }
         val databasePath = tmp.resolve("idx.db").toString()
+        IndexWriter(databasePath).use { it.writeVersion(Fixtures.version("1.0"), emptyList(), emptyMap()) }
         ResourceIndexer(repo.toString(), databasePath, fts = "none").run()
         val service = service(repo, databasePath)
 
         fun tree(version: String, path: String) = service.tree(version, "assets", path)?.entries?.map { it.path }
-        assertEquals(listOf("1.1", "1.0"), service.versions()?.versions?.map { it.mcmetaId })
+        assertEquals(
+            listOf("1.1" to null, "1.0" to "1.0"),
+            service.versions()?.versions?.map { it.mcmetaId to it.versionId },
+            "the index of the names holds 1.0 alone",
+        )
         assertEquals(listOf("a", "a-b", "version.json"), tree("1.0", ""))
         assertEquals(listOf("a", "version.json"), tree("1.1", ""), "the only file of a-b is gone")
         assertEquals(listOf("a/z", "a/new.txt", "a/x.txt"), tree("1.1", "a/"), "a-b is not under a")
