@@ -1,17 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Editor } from "@monaco-editor/react";
-import { KeyCode, type IPosition, type editor as MonacoEditor } from "monaco-editor";
+import { KeyCode, type IPosition, type editor as MonacoEditor } from "monaco-editor/esm/vs/editor/editor.api.js";
 import { App, Button, Segmented, Spin } from "antd";
 import type { CodeTab, Reveal, ViewKind } from "../tabs";
 import { nameIn } from "../tabs";
 import type { BlameResponse, ClassNames, SourceNamespace, VersionInfo } from "../types";
 import { fetchBlame, fetchBytecode, fetchSource, fetchTokens, fetchVersions, search } from "../api";
-import { messageOf, simpleClassName } from "../util";
+import { messageOf } from "../util";
 import { updateLink } from "../link";
 import { useOpenClass, useOpenView } from "../openClass";
 import type { SourceToken } from "../types";
 import { atEntry, awEntry, findTokenAtPosition, mixinEntry, revealToken, targetTitle, tokenTarget, type Target } from "../tokens";
 import { Copyable, copyToClipboard } from "./Copyable";
+import "../monaco/setup";
 
 /** Live view state read by Monaco context-menu actions (registered once, but must see current values). */
 interface EditorContext {
@@ -423,9 +424,4 @@ export function CodeView({ tab, active, onChange }: Props) {
       </div>
     </div>
   );
-}
-
-export function tabLabel(tab: CodeTab): string {
-  const name = nameIn(tab.names, tab.namespace);
-  return name ? simpleClassName(name) : "class";
 }

@@ -19,6 +19,7 @@ import type {
 } from "../types";
 import { readLink, updateLink } from "../link";
 import { messageOf } from "../util";
+import "../monaco/setup";
 
 const BRANCHES = ["assets", "diff", "registries", "atlas"];
 

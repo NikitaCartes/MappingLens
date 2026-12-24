@@ -323,8 +323,7 @@ class ResourceIndexer(
         conn.prepareStatement(
             "INSERT INTO translations(path_id, key_id, value, from_ord, to_ord) VALUES (?,?,?,?,?)"
         ).use { insert ->
-            for ((pathId, pathRuns) in runsByPath) {
-                val ordered = pathRuns.sortedBy { it.fromOrd }
+            readAhead(runsByPath.entries.toList(), { (_, pathRuns) -> langChanges(pathRuns.sortedBy { it.fromOrd }, shaOf) }) { (pathId, _), result ->
                 // The value a key currently holds, and the version its current run opened at.
                 val open = HashMap<Int, Pair<String, Int>>()
                 var lastTo = -1
@@ -335,39 +334,17 @@ class ResourceIndexer(
                     insert.addBatch()
                 }
 
-                var next = 0
-                repo.batch(ordered.map { shaOf.getValue(it.blobId) }) { _, bytes ->
-                    val run = ordered[next++]
-                    val entries = parseLang(bytes)
-                    if (entries != null) {
-                        val seen = HashSet<Int>(entries.size * 2)
-                        for ((key, value) in entries) {
-                            val keyId = keys.id(key)
-                            seen += keyId
-                            val cur = open[keyId]
-                            if (cur == null) {
-                                open[keyId] = value to run.fromOrd
-                            } else if (cur.first != value) {
-                                emit(keyId, cur.first, cur.second, lastTo)
-                                open[keyId] = value to run.fromOrd
-                            }
-                        }
-                        val gone = open.entries.iterator()
-                        while (gone.hasNext()) {
-                            val e = gone.next()
-                            if (e.key !in seen) {
-                                emit(e.key, e.value.first, e.value.second, lastTo)
-                                gone.remove()
-                            }
-                        }
+                for ((run, set, removed) in result.getOrThrow()) {
+                    for ((key, value) in set) {
+                        val keyId = keys.id(key)
+                        open.put(keyId, value to run.fromOrd)?.let { (old, from) -> emit(keyId, old, from, lastTo) }
+                    }
+                    if (removed.isNotEmpty()) {
+                        val gone = removed.mapTo(HashSet(), keys::id)
+                        open.entries.removeIf { (keyId, old) -> (keyId in gone).also { if (it) emit(keyId, old.first, old.second, lastTo) } }
                     }
                     lastTo = run.toOrd
                 }
-                // The loop above pairs each answer with the run that asked for it by position, so a
-                // blob the clone could not produce would shift every later range onto the wrong
-                // version. Nothing but a damaged clone can do that, and a silently wrong range is
-                // worse than a failed build.
-                check(next == ordered.size) { "read $next of ${ordered.size} blobs for path $pathId" }
                 open.forEach { (keyId, v) -> emit(keyId, v.first, v.second, lastTo) }
                 insert.executeBatch()
                 conn.commit()
@@ -394,11 +371,35 @@ class ResourceIndexer(
         log.info("Translation index: {} rows over {} distinct keys", rows, keys.size)
     }
 
+    /** What one content of a language file changes against the content before it. */
+    private data class LangChange(val run: Run, val set: List<Pair<String, String>>, val removed: Set<String>)
+
+    /** Reads and parses every content of one language file. This is most of the work of a build, so it runs on several threads. */
+    private fun langChanges(runs: List<Run>, shaOf: Map<Int, String>): List<LangChange> {
+        val changes = ArrayList<LangChange>(runs.size)
+        var held: Map<String, String> = emptyMap()
+        repo.batch(runs.map { shaOf.getValue(it.blobId) }) { _, bytes ->
+            val entries = parseLang(bytes)
+            changes += LangChange(
+                runs[changes.size],
+                entries?.filter { (key, value) -> held[key] != value }?.toList().orEmpty(),
+                if (entries == null) emptySet() else held.keys - entries.keys,
+            )
+            if (entries != null) held = entries
+        }
+        // The loop above pairs each answer with the run that asked for it by position, so a
+        // blob the clone could not produce would shift every later range onto the wrong
+        // version. Nothing but a damaged clone can do that, and a silently wrong range is
+        // worse than a failed build.
+        check(changes.size == runs.size) { "read ${changes.size} of ${runs.size} blobs of a language file" }
+        return changes
+    }
+
     /** A language file is a flat map of key to value. Anything that is not a string is skipped. */
-    private fun parseLang(bytes: ByteArray): List<Pair<String, String>>? = runCatching {
+    private fun parseLang(bytes: ByteArray): Map<String, String>? = runCatching {
         val obj = json.parseToJsonElement(bytes.toString(StandardCharsets.UTF_8)) as? JsonObject
             ?: return@runCatching null
-        obj.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }
+        obj.mapNotNull { (k, v) -> v.jsonPrimitive.contentOrNull?.let { k to it } }.toMap()
     }.getOrNull()
 
     private fun kindOf(branch: String, path: String): String = when {
@@ -411,7 +412,7 @@ class ResourceIndexer(
         branch == "assets" && LANG_PATH.matches(path)
 
     private class Interner {
-        private val ids = HashMap<String, Int>(1 shl 16)
+        private val ids = LinkedHashMap<String, Int>(1 shl 16)
         val size: Int get() = ids.size
         fun id(key: String): Int = ids.getOrPut(key) { ids.size + 1 }
         fun forEach(action: (String, Int) -> Unit) = ids.forEach { (k, v) -> action(k, v) }

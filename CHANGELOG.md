@@ -3,6 +3,29 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [15.1]
+
+The indexes are the same, so no reindex is needed.
+
+### Fixed
+- One `/references` call about many common classes over all versions filled the memory and stopped the
+  server. A call that finds more than 500,000 references for each GB of memory now gets a 400.
+- A 404 for an unknown path under `/api/v1` told the browser to keep the answer for an hour.
+- The `ETag` of a resource file had no quotes.
+
+### Changed
+- The explorer loads 280 KB before the first page shows, where it loaded 1.5 MB. The editor loads after that.
+- Compare opens with the list of the changed files. The patch of all files is up to 40 MB, so the patch loads
+  after a click on "Whole patch". The lists of the changed symbols load when their tab opens.
+- After a refresh, a tab of the explorer loads when it first comes to the front.
+- nginx sends answers that are 14 % to 22 % smaller, and browsers keep the files of the explorer.
+- The server loads the compiler, the words of the names and the resource index right after the start. The first
+  requests took up to 0.4 s because of that work, and they now take about 0.05 s.
+- `/diff/patch?function=` reads only the files that can declare the function. Common names take half the CPU time.
+- `index-resources` takes about a third of the time.
+- A new resource index needs no restart of the server.
+- The image has no checkouts of yarn, because the container needs only the refs of the two repositories.
+
 ## [15.0]
 
 The indexes are the same, so no reindex is needed. Nothing changes until `KEEP_FILES_DAYS` is set.

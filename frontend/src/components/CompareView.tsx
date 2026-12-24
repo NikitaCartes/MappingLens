@@ -5,9 +5,10 @@ import { fetchBytecode, fetchDiff, fetchDiffFiles, fetchPatch, fetchSource, patc
 import type { DiffEntryItem, DiffResponse, FileDiffResponse, SourceNamespace, VersionInfo } from "../types";
 import { availableNamespace, messageOf, simpleClassName } from "../util";
 import { readLink, updateLink } from "../link";
+import "../monaco/setup";
 
-/** Sentinel `selectedFile` meaning "the whole version-to-version patch, all files". */
-const WHOLE_PATCH = "\0whole";
+/** `selectedFile` that means the whole version-to-version patch. It can take tens of megabytes. */
+const WHOLE_PATCH = "*";
 
 type SymbolType = "class" | "method" | "field";
 type SummaryKey = keyof DiffResponse["summary"];
@@ -29,6 +30,9 @@ const SYMBOL_COLUMNS: { title: string; kind: keyof DiffResponse["changes"] }[] =
 /** The rows a column draws before the button for the rest. */
 const FIRST_ROWS = 500;
 
+/** The most rows that `/diff` lists of one kind. */
+const MAX_ROWS = 5000;
+
 function SymbolRow({ item }: { item: DiffEntryItem }) {
   const owner = item.owner && `${simpleClassName(item.owner)}.`;
   return (
@@ -40,8 +44,9 @@ function SymbolRow({ item }: { item: DiffEntryItem }) {
   );
 }
 
-function SymbolColumn({ title, items, total }: { title: string; items: DiffEntryItem[]; total: number }) {
+function SymbolColumn({ title, items, total, onAll }: { title: string; items: DiffEntryItem[]; total: number; onAll: () => void }) {
   const [all, setAll] = useState(false);
+  const available = Math.min(total, MAX_ROWS);
   const shown = all ? items : items.slice(0, FIRST_ROWS);
   return (
     <div className="symbol-col">
@@ -53,12 +58,18 @@ function SymbolColumn({ title, items, total }: { title: string; items: DiffEntry
           <SymbolRow key={i} item={item} />
         ))}
       </ul>
-      {shown.length < items.length && (
-        <Button size="small" onClick={() => setAll(true)}>
-          Show {items.length.toLocaleString()}
+      {shown.length < available && (
+        <Button
+          size="small"
+          onClick={() => {
+            setAll(true);
+            onAll();
+          }}
+        >
+          Show {available.toLocaleString()}
         </Button>
       )}
-      {items.length < total && <p className="hint">The list holds the first {items.length.toLocaleString()}.</p>}
+      {available < total && <p className="hint">The list holds the first {available.toLocaleString()}.</p>}
     </div>
   );
 }
@@ -93,15 +104,15 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
   const namespace = availableNamespace(both, preferred);
 
   const [symbolType, setSymbolType] = useState<SymbolType>("class");
+  const [tab, setTab] = useState("files");
+  const [allSymbols, setAllSymbols] = useState(false);
   const [symbolsLoading, setSymbolsLoading] = useState(false);
   const [diff, setDiff] = useState<DiffResponse | undefined>(undefined);
   const [files, setFiles] = useState<FileDiffResponse | undefined>(undefined);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
 
-  // Default to the whole-version patch so the pane always shows something (and never sits on a
-  // stale "loading" when the selection is cleared mid-flight).
-  const [selectedFile, setSelectedFile] = useState<string>(link.get("file") ?? WHOLE_PATCH);
+  const [selectedFile, setSelectedFile] = useState<string>(link.get("file") ?? "");
   const [viewMode, setViewMode] = useState<"patch" | "source" | "bytecode">(
     (["source", "bytecode"] as const).find((m) => m === link.get("as")) ?? "patch",
   );
@@ -135,6 +146,8 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
   }, [from, to, namespace]);
 
   // The counts cover every type. The lists hold one type, so the classes do not push out the methods.
+  // Until the lists are on screen, one row is enough: the toolbar shows the counts alone.
+  const symbolLimit = tab !== "symbols" ? 1 : allSymbols ? MAX_ROWS : FIRST_ROWS;
   useEffect(() => {
     if (!from || !to || from === to) {
       setDiff(undefined);
@@ -142,7 +155,7 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
     }
     const controller = new AbortController();
     setSymbolsLoading(true);
-    fetchDiff(from, to, namespace, symbolType, controller.signal)
+    fetchDiff(from, to, namespace, symbolType, symbolLimit, controller.signal)
       .then((d) => {
         setDiff(d);
         setSymbolsLoading(false);
@@ -153,14 +166,14 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
         setSymbolsLoading(false);
       });
     return () => controller.abort();
-  }, [from, to, namespace, symbolType]);
+  }, [from, to, namespace, symbolType, symbolLimit]);
 
   const openFile = (path: string) => setSelectedFile(path);
 
   // Another pair of versions has other files.
   const pick = <T,>(set: (value: T) => void) => (value: T) => {
     set(value);
-    setSelectedFile(WHOLE_PATCH);
+    setSelectedFile("");
   };
 
   // Load the selected file in whichever mode is active. "patch" is the unified diff; "source" and
@@ -173,14 +186,18 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
     updateLink({
       from,
       to,
-      file: isWhole ? undefined : selectedFile,
+      file: selectedFile,
       as: isWhole || viewMode === "patch" ? undefined : viewMode,
     });
     return () => updateLink({ from: undefined, to: undefined, file: undefined, as: undefined });
   }, [from, to, selectedFile, isWhole, viewMode]);
 
   useEffect(() => {
-    if (!selectedFile || !from || !to) return;
+    if (!selectedFile || !from || !to) {
+      setPatchStatus("idle");
+      setPairStatus("idle");
+      return;
+    }
     const controller = new AbortController();
     // The whole-version patch is always a unified-diff view (no single class for source/bytecode).
     if (viewMode === "patch" || isWhole) {
@@ -329,7 +346,10 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
       <Segmented
         size="small"
         value={symbolType}
-        onChange={(val) => setSymbolType(val as SymbolType)}
+        onChange={(val) => {
+          setSymbolType(val as SymbolType);
+          setAllSymbols(false);
+        }}
         options={SUMMARY_ROWS.map((row) => ({ label: row.label, value: row.type }))}
       />
       <div className="compare-symbols">
@@ -339,6 +359,7 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
             title={title}
             items={diff.changes[kind]}
             total={diff.summary[symbolKeys[i]]}
+            onAll={() => setAllSymbols(true)}
           />
         ))}
       </div>
@@ -410,6 +431,8 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
         <Spin spinning={loading} classNames={{ root: "compare-spin" }}>
           <Tabs
             className="compare-tabs"
+            activeKey={tab}
+            onChange={setTab}
             items={[
               { key: "files", label: "Changed files", children: filesTab },
               { key: "symbols", label: "Symbol changes", children: symbolsTab },

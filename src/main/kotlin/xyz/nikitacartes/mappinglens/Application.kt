@@ -41,6 +41,7 @@ import org.yaml.snakeyaml.Yaml
 import java.net.InetAddress
 import java.nio.file.Paths
 import java.time.Duration
+import kotlin.concurrent.thread
 import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
@@ -192,12 +193,13 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
     // and the ranges, and a new yarn build renames classes in a version that is already indexed.
     // The bytes of a resource file are the exception: a version keeps the files it was released with.
     install(createApplicationPlugin("ApiCacheHeaders") {
-        onCallRespond { call ->
+        onCallRespond { call, body ->
             // GET only: POST /exists is keyed on its request body, which a URL-keyed shared cache
             // ignores — freezing one batch's answers for a different batch. Never cache it.
             val path = call.request.path()
             if (call.request.httpMethod == HttpMethod.Get && path.startsWith("/api/v1")) {
-                val status = call.response.status()
+                // Ktor answers an unknown path with the bare status, which is not set yet.
+                val status = call.response.status() ?: body as? HttpStatusCode
                 if (status == null || status.isSuccess()) {
                     val cache = if (path == "/api/v1/resources/file") "public, max-age=2592000, immutable"
                     else "public, max-age=3600"
@@ -236,6 +238,24 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
     val validateService = ValidateService(appConfig, referenceService)
     val resourceService = ResourceService(appConfig)
     if (resourceService.available) log.info("Resource explorer enabled from {}", appConfig.resources.repo)
+
+    // The first requests build the words of the names, read the resource index and load the compiler.
+    // Without the warm-up, the first users after each restart wait for that work.
+    monitor.subscribe(ServerReady) {
+        thread(isDaemon = true, name = "warm-up") {
+            val started = System.nanoTime()
+            runCatching {
+                resourceService.versions()
+                val version = versionService.latestRelease() ?: return@runCatching
+                for (namespace in AppConfig.ALL_MAPPINGS) {
+                    searchService.search("entity", version, "all", namespace, 20, 0, false)
+                    val classes = versionService.listClasses(version)!!.classes.mapNotNull { if (namespace == "yarn") it.yarn else it.mojmap }
+                    classes.filter { '$' !in it }.take(30).forEach { tokenService.tokens(version, it, namespace) }
+                }
+            }.onFailure { log.warn("The warm-up failed", it) }
+            log.info("Warm-up took {} ms", (System.nanoTime() - started) / 1_000_000)
+        }
+    }
 
     routing {
         rateLimit {

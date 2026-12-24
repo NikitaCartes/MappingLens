@@ -410,6 +410,16 @@ class SyntheticPipelineTest {
     }
 
     @Test
+    fun `the server takes a new resource index without a restart`() = testApplication {
+        val own = SyntheticStore(tmp.resolve("late-resources")).create()
+        ingest(own, references = "none", declarations = "none")
+        application { module(own.config, includeDocs = false) }
+        assertEquals(HttpStatusCode.NotFound, api("resources/versions").status)
+        ResourceIndexer(own.config.resources.repo, own.config.databasePath, "all").run()
+        assertEquals(HttpStatusCode.OK, api("resources/versions").status)
+    }
+
+    @Test
     fun `a version that fails is reported and does not stop the others`() {
         val own = SyntheticStore(tmp.resolve("broken")).create()
         own.breakVersion("1.19")

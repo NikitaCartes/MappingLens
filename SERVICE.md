@@ -212,8 +212,8 @@ docker compose -f docker/docker-compose.yml up -d --build
 | `mappinglens` | `8080`: API and Swagger UI at `/docs` | `docker/Dockerfile`          |
 | `frontend`    | `3000`: UI                            | `docker/Dockerfile.frontend` |
 
-The API image carries the fat jar (JDK 21), GitCraft (JDK 25), checkouts of `FabricMC/intermediary`,
-`RelativityMC/intermediary`, `FabricMC/yarn` and `RelativityMC/yarn`, and the GitCraft presets. The
+The API image carries the fat jar (JDK 21), GitCraft (JDK 25), checkouts of `FabricMC/intermediary`
+and `RelativityMC/intermediary`, and the GitCraft presets. The
 build context for both images is the project root, and volumes are declared in the compose file.
 
 | Directory under the `/data` volume | Contents                                                        |
@@ -227,7 +227,7 @@ build context for both images is the project root, and volumes are declared in t
 
 `docker/entrypoint.sh` cycle, every `UPDATE_INTERVAL_SECONDS`:
 
-1. Updates the four checkouts and fingerprints their refs.
+1. Updates the two checkouts of intermediary.
 2. A new version in the Mojang manifest triggers the first preset `MAPPINGS` names. GitCraft builds
    everything missing from the store, which is also what fills an empty store.
 3. A published yarn build newer than the one in the store, or no yarn on disk, triggers the `yarn`
@@ -240,7 +240,7 @@ build context for both images is the project root, and volumes are declared in t
    next cycle.
 5. The resource explorer, unless `MCMETA_BRANCHES` is empty. A branch tip that moved, or an update of
    the image, rebuilds `index/mappinglens-resources.db` in full and puts the clone into one git pack.
-6. A change in either index restarts `serve`, once per cycle.
+6. A change in the main index restarts `serve`. A new resource index needs no restart.
 7. When `KEEP_FILES_DAYS` is set, `pack` runs after a change of the store, and else one time a day. A packed
    file counts as a file of the store in `state/store.files`, so a deletion starts no `index` run.
 
@@ -563,8 +563,9 @@ The key of a subclass that only inherits the member also answers `resolved: fals
 holds the key of the declaring class, and `references` holds the callers of that declaration.
 
 `references` takes up to 25 `q` values, and `to` extends the walk to a second version. The range is
-not capped; what is capped, at 25, is how many of its versions the prebuilt reference index does not
-cover, because each of those costs a jar scan of 0.4 to 0.8s and 34 to 61 MB. The index covers releases,
+not capped by versions. An answer holds at most 500,000 references for each GB of `SERVE_MEMORY`,
+up to 2,000,000, and a call that finds more gets a 400. What is capped, at 25, is how many of its
+versions the prebuilt reference index does not cover, because each of those costs a jar scan of 0.4 to 0.8s and 34 to 61 MB. The index covers releases,
 so `releasesOnly=true` walks 1.14 to 26.2 in one call, 47 releases in 48ms; 43 answer, because
 Mojang's official mappings start at 1.14.4. A request line above 4096 bytes is rejected by the HTTP
 parser, which is where the limit of 25 comes from; the `POST` and `QUERY` forms carry up to 2000
@@ -720,7 +721,7 @@ The index of the resources is a file of its own:
   table is `runs`: one row covers `(path, blob, from_ord, to_ord)`, and the same 199k rows answer
   the tree, the diff, the history and the versions of a search hit. Beside it sit a contentless FTS5
   index over the 85k text blobs and 1.87M rows for the runs of a translation key. The whole file is
-  313 MiB over 450 versions of four branches, and one build takes under two minutes. The bytes come
+  313 MiB over 450 versions of four branches, and one build takes under a minute. The bytes come
   from the clone, through `git cat-file`. A build writes `mappinglens-resources.db.tmp` and replaces
   the index at the end, so `serve` answers from the old index until then. `serve` keeps the paths and the
   runs in memory, about 30 MB, and reads them again when the file has changed.

@@ -563,8 +563,8 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
      * method without a body at its semicolon.
      */
     private fun functionSlices(source: String, functionName: String): Map<String, SourceSlice> {
-        // A parse costs milliseconds per file, so a file that does not hold the name is not parsed.
-        if (functionName !in source) return emptyMap()
+        // A parse costs milliseconds per file, so a file is parsed only when it can declare the name.
+        if (!mayDeclare(source, functionName)) return emptyMap()
         val lines = splitSourceLines(source)
         val slices = LinkedHashMap<String, SourceSlice>()
         val seen = HashMap<String, Int>()
@@ -589,6 +589,15 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         }
         return slices
     }
+
+    /** A dot before the name makes it a call. A compact constructor has a brace and no parentheses after the name. */
+    private fun mayDeclare(source: String, name: String): Boolean =
+        generateSequence(source.indexOf(name)) { source.indexOf(name, it + 1) }.takeWhile { it in source.indices }.any { at ->
+            val before = source.getOrNull(at - 1)
+            var next = at + name.length
+            while (next < source.length && source[next].isWhitespace()) next++
+            before != '.' && (before == null || !before.isJavaIdentifierPart()) && source.getOrNull(next).let { it == '(' || it == '{' }
+        }
 
     /**
      * Longest common subsequence over the numbers [a] and [b] of the lines, for files without much in

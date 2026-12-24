@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { App as AntApp, ConfigProvider, Segmented, Splitter, Tabs, theme } from "antd";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { App as AntApp, ConfigProvider, Segmented, Spin, Splitter, Tabs, theme } from "antd";
 import { fetchVersions, search } from "./api";
 import { availableNamespace, messageOf } from "./util";
 import type {
@@ -11,17 +11,20 @@ import type {
   VersionInfo,
 } from "./types";
 import { Sidebar, type Mode } from "./components/Sidebar";
-import { CodeView, tabLabel } from "./components/CodeView";
-import { CompareView } from "./components/CompareView";
-import { HistoryView } from "./components/HistoryView";
-import { InheritanceView } from "./components/InheritanceView";
-import { ReferencesView } from "./components/ReferencesView";
-import { ResourcesView } from "./components/ResourcesView";
-import { ValidateView } from "./components/ValidateView";
 import { readLink, updateLink } from "./link";
 import { OpenClassProvider, type OpenClassRequest, type OpenViewRequest } from "./openClass";
-import { classKey, nameIn, sameClass, VIEW_KINDS, type CodeTab, type Tab, type ViewKind, type ViewTab } from "./tabs";
+import { classKey, nameIn, sameClass, tabLabel, VIEW_KINDS, type CodeTab, type Tab, type ViewKind, type ViewTab } from "./tabs";
 import { parseTarget, targetKey, targetTitle } from "./tokens";
+
+// The first paint needs none of these, and the editor of three of them is most of the program.
+const loadCodeView = () => import("./components/CodeView");
+const CodeView = lazy(() => loadCodeView().then((m) => ({ default: m.CodeView })));
+const CompareView = lazy(() => import("./components/CompareView").then((m) => ({ default: m.CompareView })));
+const HistoryView = lazy(() => import("./components/HistoryView").then((m) => ({ default: m.HistoryView })));
+const InheritanceView = lazy(() => import("./components/InheritanceView").then((m) => ({ default: m.InheritanceView })));
+const ReferencesView = lazy(() => import("./components/ReferencesView").then((m) => ({ default: m.ReferencesView })));
+const ResourcesView = lazy(() => import("./components/ResourcesView").then((m) => ({ default: m.ResourcesView })));
+const ValidateView = lazy(() => import("./components/ValidateView").then((m) => ({ default: m.ValidateView })));
 
 function useDebounced<T>(value: T, ms: number): T {
   const [debounced, setDebounced] = useState(value);
@@ -125,6 +128,10 @@ export default function App() {
   const [tabs, setTabs] = useState<Tab[]>(initial.tabs);
   const [activeKey, setActiveKey] = useState<string | undefined>(initial.key);
 
+  // A tab loads when it first comes to the front, so a refresh does not load all of them.
+  const [opened] = useState(() => new Set<string>());
+  if (activeKey) opened.add(activeKey);
+
   const debouncedQuery = useDebounced(query, 150);
 
   // Load versions once.
@@ -134,6 +141,8 @@ export default function App() {
       .then((vs) => {
         setVersions(vs);
         setSelectedVersion((cur) => cur ?? pickDefaultVersion(vs));
+        // Loads the editor before the first class opens.
+        void loadCodeView().catch(() => {});
       })
       .catch((err: unknown) => {
         if (isAbort(err)) return;
@@ -258,12 +267,14 @@ export default function App() {
     }
     if (mode === "compare" && versions) {
       return (
-        <CompareView
-          versions={versions}
-          initialTo={selectedVersion}
-          namespace={sourceNamespace}
-          onNamespace={setSourceNamespace}
-        />
+        <Suspense fallback={<Spin />}>
+          <CompareView
+            versions={versions}
+            initialTo={selectedVersion}
+            namespace={sourceNamespace}
+            onNamespace={setSourceNamespace}
+          />
+        </Suspense>
       );
     }
     if (tabs.length === 0) {
@@ -290,15 +301,17 @@ export default function App() {
           }))}
         />
         <div className="editor-content">
-          {/* Keep every tab mounted (hide inactive ones) so switching tabs preserves each
+          {/* Keep every opened tab mounted (hide inactive ones) so switching tabs preserves each
               view's scroll position and its local toggles instead of remounting from scratch. */}
-          {tabs.map((t) => (
+          {tabs.filter((t) => opened.has(t.key)).map((t) => (
             <div key={t.key} className="tab-pane" style={{ display: t.key === activeKey ? undefined : "none" }}>
-              {t.kind === "code" ? (
-                <CodeView tab={t} active={t.key === activeKey} onChange={changeTab} />
-              ) : (
-                viewOf(t)
-              )}
+              <Suspense fallback={<Spin />}>
+                {t.kind === "code" ? (
+                  <CodeView tab={t} active={t.key === activeKey} onChange={changeTab} />
+                ) : (
+                  viewOf(t)
+                )}
+              </Suspense>
             </div>
           ))}
         </div>
@@ -328,7 +341,9 @@ export default function App() {
           </header>
           {explorer === "resources" ? (
             <div className="layout">
-              <ResourcesView />
+              <Suspense fallback={<Spin />}>
+                <ResourcesView />
+              </Suspense>
             </div>
           ) : (
           <div className="layout">

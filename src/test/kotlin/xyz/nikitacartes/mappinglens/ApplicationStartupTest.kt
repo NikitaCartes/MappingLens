@@ -57,6 +57,9 @@ class ApplicationStartupTest {
         val notFound = client.get("/api/v1/versions/9.9.9")
         assertEquals(HttpStatusCode.NotFound, notFound.status)
         assertNull(notFound.headers[HttpHeaders.CacheControl])
+        val noRoute = client.get("/api/v1/no-such-path")
+        assertEquals(HttpStatusCode.NotFound, noRoute.status)
+        assertNull(noRoute.headers[HttpHeaders.CacheControl])
 
         // Non-api endpoints are untouched.
         assertNull(client.get("/health").headers[HttpHeaders.CacheControl])

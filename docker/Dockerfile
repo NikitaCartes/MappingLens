@@ -23,15 +23,11 @@ ARG GITCRAFT_REF=my-changes-v2
 RUN git clone --depth 1 --branch "${GITCRAFT_REF}" "${GITCRAFT_REPO}" /opt/gitcraft \
     && chown -R 1000:1000 /opt/gitcraft
 
-# Mapping repositories. GitCraft reads intermediary from these checkouts instead of the GitHub
-# API, and MappingLens indexes the same tiny files. The entrypoint updates all four each cycle and
-# hashes their refs: a commit in any of them can unblock a version whose build failed. The yarn
-# mappings themselves are not read from the checkouts, because GitCraft downloads yarn from
-# maven.fabricmc.net and from the RelativityMC maven.
+# Intermediary repositories. GitCraft reads intermediary from these checkouts instead of the GitHub
+# API, and MappingLens indexes the same tiny files. The entrypoint updates both each cycle. GitCraft
+# downloads yarn from maven.fabricmc.net and from the RelativityMC maven.
 RUN git clone --depth 1 https://github.com/FabricMC/intermediary /opt/mappings/intermediary \
     && git clone --depth 1 https://github.com/RelativityMC/intermediary /opt/mappings/relativity-intermediary \
-    && git clone --depth 1 https://github.com/FabricMC/yarn /opt/mappings/yarn \
-    && git clone --depth 1 https://github.com/RelativityMC/yarn /opt/mappings/relativity-yarn \
     && chown -R 1000:1000 /opt/mappings
 
 COPY --from=mappinglens-build /src/build/libs/mappinglens-all.jar /opt/mappinglens/mappinglens.jar

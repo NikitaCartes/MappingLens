@@ -3,12 +3,12 @@
 # and the search index in step with upstream.
 #
 # One cycle:
-#   1. Update the four mapping checkouts.
+#   1. Update the two intermediary checkouts.
 #   2. New Minecraft version -> build mojmap, without waiting for yarn.
 #   3. Yarn missing or older than the published build -> build yarn.
 #   4. Index what the artifact store gained or changed since the last successful index. An update of
 #      the image counts as a change, because a new indexer can read more from the same files.
-#   5. Restart serve if the index changed.
+#   5. Restart serve if the main index changed.
 #   6. Pack the store and delete its old files, when KEEP_FILES_DAYS is set. Then sleep.
 #
 # Steps 2 and 3 only build. Step 4 is the only step that indexes, and it compares the store against
@@ -19,7 +19,8 @@ set -u
 JAR=/opt/mappinglens/mappinglens.jar
 CONF=/data/config/application.conf
 STATE=/data/state
-CHECKOUTS="/opt/mappings/intermediary /opt/mappings/relativity-intermediary /opt/mappings/yarn /opt/mappings/relativity-yarn"
+CHECKOUTS="/opt/mappings/intermediary /opt/mappings/relativity-intermediary"
+YARN_REPOS="https://github.com/FabricMC/yarn https://github.com/RelativityMC/yarn"
 MC_MANIFEST=https://piston-meta.mojang.com/mc/game/version_manifest_v2.json
 YARN_META=https://meta.fabricmc.net/v2/versions/yarn
 MODERN_YARN_META=https://repo.codemc.io/repository/relativitymc/org/relativitymc/modern-yarn/maven-metadata.xml
@@ -34,7 +35,6 @@ INDEX="${MAPPINGLENS_DB_PATH%.db}-index.db"
 
 serve_pid=
 child=
-fingerprint=
 
 log() { echo "[mappinglens] $*"; }
 
@@ -166,13 +166,14 @@ update_checkout() {
 	fi
 }
 
-# One hash over the refs of all four checkouts. Any commit in them can unblock a version whose yarn
-# build failed, and a commit on a version branch never moves the checked-out HEAD, so the refs are
-# read with ls-remote instead of the working tree.
+# One hash over the branches of the four mapping repositories. Any commit in them can unblock a version
+# whose yarn build failed, and a commit on a version branch never moves the checked-out HEAD, so the
+# branches are read with ls-remote.
 checkout_fingerprint() {
-	for checkout in $CHECKOUTS; do
-		git -C "$checkout" ls-remote origin 2>/dev/null
-	done | sha1sum | cut -d' ' -f1
+	{
+		for checkout in $CHECKOUTS; do git -C "$checkout" ls-remote --heads origin; done
+		for repo in $YARN_REPOS; do git ls-remote --heads "$repo"; done
+	} 2>/dev/null | sha1sum | cut -d' ' -f1
 }
 
 run_gitcraft() {
@@ -255,7 +256,7 @@ pack_store() {
 # to clone, and an empty value turns the feature off: no clone is made and no index is built.
 # The clone carries no working tree, because every read goes through git plumbing.
 # The index is rebuilt whole whenever a branch tip moves or the image is updated, which takes under
-# two minutes.
+# a minute.
 sync_resources() {
 	[ -n "$MCMETA_BRANCHES" ] || return 1
 
@@ -402,6 +403,7 @@ check_yarn() {
 	# space (the old pre-releases) cannot be named on the command line.
 	pending=$(printf '%s\n%s\n' "$stale" "$missing" | grep -v '^$' | grep -v ' ' | sort -u)
 	[ -z "$pending" ] && return
+	fingerprint=$(checkout_fingerprint)
 
 	# The same set failed before and no mapping repository has moved since: the missing mappings are
 	# not published yet, so a rerun would fail the same way.
@@ -423,18 +425,16 @@ cycle() {
 	for checkout in $CHECKOUTS; do
 		update_checkout "$checkout"
 	done
-	fingerprint=$(checkout_fingerprint)
 
 	check_minecraft
 	check_yarn
 
-	# Both indexes are synced before any restart, so a cycle that changes both restarts once.
-	restart_needed=false
 	store=unchanged
-	sync_index && restart_needed=true && store=changed
-	sync_resources && restart_needed=true
+	sync_index && store=changed
+	# The server reads a new resource index without a restart.
+	sync_resources
 
-	if [ "$restart_needed" = true ]; then
+	if [ "$store" = changed ]; then
 		serve_restart
 	elif [ -z "$serve_pid" ] || ! kill -0 "$serve_pid" 2>/dev/null; then
 		serve_pid=

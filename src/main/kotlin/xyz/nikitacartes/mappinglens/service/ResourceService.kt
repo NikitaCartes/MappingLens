@@ -23,8 +23,8 @@ class ResourceService(private val appConfig: AppConfig) {
     private val repo = ResourceRepository(Paths.get(appConfig.resources.repo.ifBlank { "." }))
 
     /** False when no mcmeta clone is configured or the resource index was never built. */
-    val available: Boolean =
-        appConfig.resources.repo.isNotBlank() && ResourceIndex.exists(appConfig.databasePath)
+    val available: Boolean
+        get() = appConfig.resources.repo.isNotBlank() && ResourceIndex.exists(appConfig.databasePath)
 
     private var loaded: Pair<FileTime, ResourceFiles>? = null
 

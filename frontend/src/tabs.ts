@@ -1,5 +1,6 @@
 import type { Target } from "./tokens";
 import type { ClassNames, SourceNamespace } from "./types";
+import { simpleClassName } from "./util";
 
 /** Where to put the cursor once the class is loaded. A new object moves the cursor again. */
 export interface Reveal {
@@ -45,6 +46,11 @@ export function nameIn(names: ClassNames, ns: SourceNamespace): string | null {
     if (value) return value;
   }
   return null;
+}
+
+export function tabLabel(tab: CodeTab): string {
+  const name = nameIn(tab.names, tab.namespace);
+  return name ? simpleClassName(name) : "class";
 }
 
 /** Stable identity for a class across namespaces (intermediary is the obf-stable key). */

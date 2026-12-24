@@ -89,6 +89,7 @@ class ReferenceService(private val jars: JarContents) {
         return Lookup(namespace).use { lookup ->
             val available = versions.filter { lookup.has(it) }
             if (available.isEmpty()) return null
+            var sites = 0
             val groups = available.flatMap { version ->
                 val decls = lookup.declarations(version)
                 targets.map { query ->
@@ -96,6 +97,8 @@ class ReferenceService(private val jars: JarContents) {
                     // A key asked under a subclass is answered for the class that declares the member.
                     val normalized = normalizeTarget(decls, target)
                     val found = callers(lookup, decls, version, normalized)
+                    sites += found.size
+                    require(sites <= MAX_SITES) { "The answer has more than $MAX_SITES references. Ask for fewer targets or versions" }
                     val (resolved, candidates) = when {
                         normalized != target -> false to listOf(normalized)
                         found.isNotEmpty() -> true to emptyList()
@@ -389,6 +392,9 @@ class ReferenceService(private val jars: JarContents) {
     companion object {
         /** Chains one walk reports before it gives up; a hot helper is reached through thousands. */
         const val MAX_PATHS = 200
+
+        /** The most references in one answer. The JSON of one takes about 250 bytes, and the whole answer is in memory. */
+        private val MAX_SITES = (Runtime.getRuntime().maxMemory() / 2048).coerceAtMost(2_000_000)
 
         private val BY_OWNER_THEN_MEMBER = compareBy<Map.Entry<Referrer, Int>>(
             { it.key.owner }, { it.key.member ?: "" }, { it.key.synthetic ?: "" }, { it.key.via ?: "" },

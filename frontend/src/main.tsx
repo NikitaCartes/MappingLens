@@ -1,22 +1,16 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import * as monaco from "monaco-editor";
-import { loader } from "@monaco-editor/react";
-import MonacoWorker from "monaco-editor/esm/vs/editor/editor.worker.js?worker";
-import JsonWorker from "monaco-editor/esm/vs/language/json/json.worker.js?worker";
 import App from "./App";
-import { registerLanguages } from "./monaco/languages";
 import "./index.css";
 
-// Bundle Monaco locally instead of loading it from a CDN.
-loader.config({ monaco });
-globalThis.MonacoEnvironment = {
-  getWorker(_id, label) {
-    // The base worker does not know JSON, and without its own worker a JSON file neither folds nor validates.
-    return label === "json" ? new JsonWorker() : new MonacoWorker();
-  },
-};
-registerLanguages();
+// An update of the server removed the files that an open page still asks for. The address and the
+// session hold the view, so the new page shows the same one.
+window.addEventListener("vite:preloadError", () => {
+  // One reload in a minute, so a file that stays missing does not reload the page forever.
+  if (Date.now() - Number(sessionStorage.getItem("reloaded")) < 60_000) return;
+  sessionStorage.setItem("reloaded", String(Date.now()));
+  window.location.reload();
+});
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

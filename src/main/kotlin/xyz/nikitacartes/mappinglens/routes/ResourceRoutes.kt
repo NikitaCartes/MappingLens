@@ -48,7 +48,7 @@ fun Route.resourceRoutes(resourceService: ResourceService) {
             return@get
         }
         val (sha, bytes) = found
-        call.response.headers.append(HttpHeaders.ETag, sha)
+        call.response.headers.append(HttpHeaders.ETag, "\"$sha\"")
         call.respondBytes(bytes, ContentType.parse(ResourceService.contentType(path)))
     }
 

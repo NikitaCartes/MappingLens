@@ -210,10 +210,11 @@ export function fetchDiff(
   to: string,
   namespace: SourceNamespace,
   type: string,
+  limit: number,
   signal?: AbortSignal,
 ): Promise<DiffResponse> {
   return getJson<DiffResponse>(
-    `${BASE}/diff?from=${v(from)}&to=${v(to)}&namespace=${namespace}&type=${type}&limit=5000`,
+    `${BASE}/diff?from=${v(from)}&to=${v(to)}&namespace=${namespace}&type=${type}&limit=${limit}`,
     signal,
   );
 }

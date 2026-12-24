@@ -1096,8 +1096,9 @@ paths:
             type: string
           description: >
             The far end of a version range whose near end is `{version}`. Either bound may be the
-            older one. Omit it to ask one version. The range itself is not capped; at most 25 of
-            its versions may be ones the prebuilt reference index does not cover, since each of
+            older one. Omit it to ask one version. An answer holds at most 500,000 references for
+            each GB of memory of the server, up to 2,000,000, and a call that finds more gets a 400.
+            The range itself is not capped; at most 25 of its versions may be ones the prebuilt reference index does not cover, since each of
             those costs a jar scan.
         - in: query
           name: releasesOnly
