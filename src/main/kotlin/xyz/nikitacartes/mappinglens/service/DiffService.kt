@@ -399,12 +399,13 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
      * [ZipFile] of its own, because a ZipFile serves one thread at a time. They share the list of entries.
      */
     private class SourceJarReader(config: AppConfig?, versionId: String, mappingType: String) : AutoCloseable {
-        private val jar = config?.sources?.decompiledSourceJar(versionId, mappingType)
+        private val sources = config?.sources
+        private val jar = sources?.decompiledSourceJar(versionId, mappingType)
         private val zips = ConcurrentHashMap<Thread, ZipFile>()
 
         fun read(relativePath: String): String? {
             val zip = zips[Thread.currentThread()]
-                ?: jar?.let { runCatching { ZipFile(it.toFile()) }.getOrNull() }?.also { zips[Thread.currentThread()] = it }
+                ?: jar?.let { runCatching { sources?.open(it) }.getOrNull() }?.also { zips[Thread.currentThread()] = it }
                 ?: return null
             val entry = zip.getEntry(relativePath) ?: return null
             return runCatching {

@@ -118,15 +118,7 @@ class ResourceIndexerTest {
         val databasePath = tmp.resolve("idx.db").toString()
         ResourceIndexer(repo.toString(), databasePath, fts = "content").run()
 
-        val service = ResourceService(
-            AppConfig(
-                databasePath = databasePath,
-                sources = SourcesConfig("", "", "", ""),
-                initialVersions = emptyList(),
-                search = SearchConfig(maxResults = 100, defaultResults = 50),
-                resources = ResourcesConfig(repo = repo.toString()),
-            ),
-        )
+        val service = service(repo, databasePath)
         assertTrue(service.available, "the fixture index counts as available")
 
         val scoped = requireNotNull(service.search("zebra", "content", "1.1", 1))
@@ -141,6 +133,48 @@ class ResourceIndexerTest {
             unscoped.results.map { it.path }.toSet(),
             "without a version every file that ever held the term is a hit",
         )
+    }
+
+    @Test
+    fun `the service reads the tree, the diff and the history from the runs`(@TempDir tmp: Path) {
+        val repo = tmp.resolve("mcmeta").createDirectories()
+        git(repo, "init", "-b", "assets")
+        commit(repo, "1.0", "2020-01-01T00:00:00+00:00") {
+            write(repo, "a/x.txt", "x")
+            write(repo, "a-b/y.txt", "y")
+            write(repo, "a/z/deep.txt", "deep")
+        }
+        commit(repo, "1.1", "2020-02-01T00:00:00+00:00") {
+            write(repo, "a/x.txt", "x2")
+            write(repo, "a/new.txt", "new")
+            Files.delete(repo.resolve("a-b/y.txt"))
+        }
+        val databasePath = tmp.resolve("idx.db").toString()
+        ResourceIndexer(repo.toString(), databasePath, fts = "none").run()
+        val service = service(repo, databasePath)
+
+        fun tree(version: String, path: String) = service.tree(version, "assets", path)?.entries?.map { it.path }
+        assertEquals(listOf("1.1", "1.0"), service.versions()?.versions?.map { it.mcmetaId })
+        assertEquals(listOf("a", "a-b", "version.json"), tree("1.0", ""))
+        assertEquals(listOf("a", "version.json"), tree("1.1", ""), "the only file of a-b is gone")
+        assertEquals(listOf("a/z", "a/new.txt", "a/x.txt"), tree("1.1", "a/"), "a-b is not under a")
+        assertEquals(null, tree("2.0", ""), "an unknown version")
+        assertEquals("x", service.file("1.0", "assets", "a/x.txt")?.second?.decodeToString())
+        assertEquals(null, service.file("1.0", "assets", "a/new.txt"), "a file of a later version")
+        assertEquals(null, service.file("1.0", "assets", "a/x"), "the start of a path is not a file")
+        assertEquals(
+            listOf("a-b/y.txt" to "removed", "a/new.txt" to "added", "a/x.txt" to "modified", "version.json" to "modified"),
+            service.diff("1.0", "1.1", "assets", "")?.changes?.map { it.path to it.changeType },
+        )
+        assertEquals(
+            listOf("1.0" to "1.0", "1.1" to "1.1"),
+            service.history("assets", "a/x.txt")?.entries?.map { it.fromVersion to it.toVersion },
+        )
+        assertEquals(null, service.history("assets", "a"), "a directory has no history")
+
+        commit(repo, "1.2", "2020-03-01T00:00:00+00:00") { write(repo, "a/x.txt", "x3") }
+        ResourceIndexer(repo.toString(), databasePath, fts = "none").run()
+        assertEquals("1.2", service.versions()?.versions?.first()?.mcmetaId, "the server reads the new index by itself")
     }
 
     @Test
@@ -168,6 +202,16 @@ class ResourceIndexerTest {
             )
         }
     }
+
+    private fun service(repo: Path, databasePath: String) = ResourceService(
+        AppConfig(
+            databasePath = databasePath,
+            sources = SourcesConfig("", "", "", ""),
+            initialVersions = emptyList(),
+            search = SearchConfig(maxResults = 100, defaultResults = 50),
+            resources = ResourcesConfig(repo = repo.toString()),
+        ),
+    )
 
     /** The (from_ord, to_ord) pairs of one path, oldest first. */
     private fun runsOf(conn: Connection, path: String): List<Pair<Int, Int>> = conn.rows(

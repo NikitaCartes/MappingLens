@@ -7,9 +7,11 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonPrimitive
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
+import java.util.zip.ZipFile
 import kotlin.io.path.exists
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.isDirectory
@@ -31,12 +33,30 @@ data class SourcesConfig(
     val unobfuscatedIntermediaryMappings: String = "",
     /** Entry limit of the resolved-path caches below. See [CacheConfig.paths]. */
     val pathCacheSize: Int = CacheConfig().paths,
+    /** See [CacheConfig.openJars]. */
+    val openJarLimit: Int = CacheConfig().openJars,
 ) {
     // Resolving the decompiled / remapped jar requires a Files.list on every call.
     // Diff/source endpoints invoke it per file; cache the result per (version, key).
     private val decompiledJarCache = lruCache<Pair<String, String>, Path>(pathCacheSize)
     private val remappedJarCache = lruCache<Pair<String, String>, Path>(pathCacheSize)
     private val libraryJarsCache = lruCache<String, List<Path>>(pathCacheSize)
+
+    private val openJars = object : LinkedHashMap<Path, ZipFile>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: Map.Entry<Path, ZipFile>): Boolean =
+            (size > openJarLimit).also { if (it) eldest.value.close() }
+    }
+
+    /**
+     * Opens [jar] for one request, which closes it. A second file of the same jar stays open here, because
+     * Java reads the list of the entries one time for all open files of a jar. That list costs more than
+     * the read of a class. Windows does not let GitCraft replace an open file, so nothing stays open there.
+     */
+    fun open(jar: Path): ZipFile {
+        val zip = ZipFile(jar.toFile())
+        if (File.separatorChar == '/') synchronized(openJars) { openJars[jar] ?: openJars.put(jar, ZipFile(jar.toFile())) }
+        return zip
+    }
 
     fun artifactStorePath(): Path = Paths.get(artifactStore)
 
@@ -184,6 +204,7 @@ data class AppConfig(
                     unobfuscatedIntermediaryMappings =
                         ml.propertyOrNull("sources.unobfuscated-intermediary-mappings")?.getString().orEmpty(),
                     pathCacheSize = cache.paths,
+                    openJarLimit = cache.openJars,
                 ),
                 cache = cache,
                 initialVersions = ml.propertyOrNull("indexing.initial-versions")?.getList() ?: emptyList(),
@@ -211,6 +232,7 @@ data class AppConfig(
                 declarations = limit("declarations", default.declarations),
                 nameMaps = limit("name-maps", default.nameMaps),
                 classJars = limit("class-jars", default.classJars),
+                openJars = limit("open-jars", default.openJars),
                 tokens = limit("tokens", default.tokens),
                 paths = limit("paths", default.paths),
             )

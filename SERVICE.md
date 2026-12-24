@@ -92,6 +92,7 @@ overridable through an environment variable.
 | `mappinglens.cache.declarations`                         | 1 per GB              | `CACHE_DECLARATIONS`                    | Declaration graphs held in memory, 10 to 19 MB each, only for versions the index misses |
 | `mappinglens.cache.name-maps`                            | 1 per GB              | `CACHE_NAME_MAPS`                       | Obfuscated-to-named maps held in memory, 17 to 32 MB per (version, namespace)        |
 | `mappinglens.cache.class-jars`                           | 250 per GB            | `CACHE_CLASS_JARS`                      | Class lists of the jars that `tokens` reads, 120 KB each on average                  |
+| `mappinglens.cache.open-jars`                            | 16 per GB             | `CACHE_OPEN_JARS`                       | Entry lists of the jars that the last requests read, 1 MB each. Not on Windows       |
 | `mappinglens.cache.tokens`                               | 125 per GB            | `CACHE_TOKENS`                          | Resolved token lists, one per (version, class, namespace), 40 KB to 970 KB each      |
 | `mappinglens.cache.paths`                                | `2000`                | `CACHE_PATHS`                           | Resolved jar paths and library jar lists, 19 KB per version                          |
 
@@ -684,7 +685,8 @@ The index of the resources is a file of its own:
   index over the 85k text blobs and 1.87M rows for the runs of a translation key. The whole file is
   313 MiB over 450 versions of four branches, and one build takes under two minutes. The bytes come
   from the clone, through `git cat-file`. A build writes `mappinglens-resources.db.tmp` and replaces
-  the index at the end, so `serve` answers from the old index until then.
+  the index at the end, so `serve` answers from the old index until then. `serve` keeps the paths and the
+  runs in memory, about 30 MB, and reads them again when the file has changed.
 
 ### What the jar adds to the mappings
 

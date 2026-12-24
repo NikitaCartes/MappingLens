@@ -3,6 +3,17 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [14.2]
+
+The indexes are the same, so no reindex is needed.
+
+### Changed
+- `/resources/tree` and `/resources/diff` answer about 5 times as fast, because the server keeps the
+  list of the files in memory. The list takes about 30 MB.
+- `/source`, `/bytecode`, `/bodyhash`, `/validate` and `/search/source` need half of the CPU time. The
+  server keeps the entry lists of the last jars, so a request does not read the list of a jar again.
+  `cache.open-jars` (`CACHE_OPEN_JARS`) limits the number of the lists.
+
 ## [14.1]
 
 The index is the same as in 14.0, so no reindex is needed.

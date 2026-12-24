@@ -410,7 +410,7 @@ class RealCrossVersionContractTest {
                 .firstOrNull()
         } ?: error("Missing merged jar for $to under $jarDir")
 
-        val expectedObfText = JarAnalyzer.disassembleText(mergedJar, obf, null)
+        val expectedObfText = java.util.zip.ZipFile(mergedJar.toFile()).use { JarAnalyzer.disassembleText(it, obf) }
             ?: error("ASM disassembly returned null for obf $obf in $mergedJar")
 
         // Obfuscated namespace: the API skips the remapper and must match byte-for-byte.

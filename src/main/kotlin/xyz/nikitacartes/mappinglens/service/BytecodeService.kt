@@ -11,7 +11,6 @@ import xyz.nikitacartes.mappinglens.model.SourceResponse
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
-import java.util.zip.ZipFile
 import kotlin.io.path.exists
 import kotlin.io.path.isDirectory
 import kotlin.io.path.name
@@ -32,7 +31,7 @@ class BytecodeService(private val config: AppConfig, private val file: IndexFile
     fun bytecode(versionId: String, className: String, namespace: String): BytecodeResponse? {
         if (namespace == "yarn" || namespace == "mojmap") {
             config.sources.remappedJar(versionId, namespace)?.let { remappedJar ->
-                JarAnalyzer.disassembleText(remappedJar, className, null)?.let { text ->
+                config.sources.open(remappedJar).use { JarAnalyzer.disassembleText(it, className) }?.let { text ->
                     return BytecodeResponse(versionId, className, text)
                 }
             }
@@ -40,7 +39,7 @@ class BytecodeService(private val config: AppConfig, private val file: IndexFile
         val obfName = resolveObfName(versionId, className, namespace) ?: return null
         val jar = locateJar(versionId) ?: return null
         val remapper = bytecodeRemapper(versionId, namespace)
-        val text = JarAnalyzer.disassembleText(jar, obfName, remapper) ?: return null
+        val text = config.sources.open(jar).use { JarAnalyzer.disassembleText(it, obfName, remapper) } ?: return null
         return BytecodeResponse(versionId, className, text)
     }
 
@@ -117,7 +116,7 @@ class BytecodeService(private val config: AppConfig, private val file: IndexFile
 
     private fun readSourceFromArtifactStore(versionId: String, mappingType: String, relativePath: String): String? {
         val sourceJar = config.sources.decompiledSourceJar(versionId, mappingType) ?: return null
-        return ZipFile(sourceJar.toFile()).use { zip ->
+        return config.sources.open(sourceJar).use { zip ->
             val entry = zip.getEntry(relativePath) ?: return null
             zip.getInputStream(entry).bufferedReader().use { it.readText() }
         }

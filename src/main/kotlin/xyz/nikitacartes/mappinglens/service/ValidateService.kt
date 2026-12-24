@@ -73,7 +73,7 @@ class ValidateService(
     /** One verdict for each target, in the same order. */
     private fun checkAll(version: String, namespace: String, targets: List<ValidateTarget>): List<Verdict> {
         val jar = config.sources.remappedJar(version, namespace) ?: return targets.map { Verdict("missing") }
-        return ZipFile(jar.toFile()).use { zip -> targets.map { check(zip, it) } }
+        return config.sources.open(jar).use { zip -> targets.map { check(zip, it) } }
     }
 
     private fun check(zip: ZipFile, target: ValidateTarget): Verdict {

@@ -45,6 +45,7 @@ class RuntimeBootstrapTest {
                     declarations = 2
                     name-maps = 3
                     class-jars = 5
+                    open-jars = 6
                     tokens = 7
                     paths = 11
                 }
@@ -54,7 +55,7 @@ class RuntimeBootstrapTest {
 
         val cache = RuntimeBootstrap.load(arrayOf("-config", configPath.toString())).appConfig.cache
 
-        assertEquals(CacheConfig(1, 2, 3, 5, 7, 11), cache)
+        assertEquals(CacheConfig(1, 2, 3, 5, 6, 7, 11), cache)
         // The limit reaches the caches themselves, not only the config object.
         assertEquals(11, RuntimeBootstrap.load(arrayOf("-config", configPath.toString()))
             .appConfig.sources.pathCacheSize)

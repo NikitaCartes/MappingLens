@@ -46,6 +46,7 @@ services:
       # CACHE_DECLARATIONS: "8"          # 10 to 19 MB each
       # CACHE_NAME_MAPS: "8"             # 17 to 32 MB each
       # CACHE_CLASS_JARS: "2000"         # 120 KB average, 110 to 130 jars for each version
+      # CACHE_OPEN_JARS: "128"           # 1 MB each
       # CACHE_TOKENS: "1000"             # 40 KB average, 970 KB for one of the largest classes
       # CACHE_PATHS: "2000"              # 19 KB per version
     volumes:

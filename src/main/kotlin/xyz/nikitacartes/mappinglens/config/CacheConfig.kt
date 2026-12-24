@@ -37,6 +37,11 @@ data class CacheConfig(
      */
     val classJars: Int = perGigabyte(250),
     /**
+     * Lists of the entries of jars, about 1 MB each. A version has four jars that a request can read: the
+     * sources and the classes in both namespaces.
+     */
+    val openJars: Int = perGigabyte(16),
+    /**
      * Resolved token lists, one per (version, class, namespace), each holding the class source.
      *
      * The entry size spans two orders of magnitude, because the source dominates it: 40 KB on
@@ -50,7 +55,7 @@ data class CacheConfig(
 ) {
     init {
         require(
-            listOf(referenceIndexes, declarations, nameMaps, classJars, tokens, paths).all { it > 0 }
+            listOf(referenceIndexes, declarations, nameMaps, classJars, openJars, tokens, paths).all { it > 0 }
         ) { "every cache limit must be at least 1, but was: $this" }
     }
 

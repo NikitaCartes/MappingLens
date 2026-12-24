@@ -18,7 +18,6 @@ import org.objectweb.asm.util.TraceMethodVisitor
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.security.MessageDigest
-import java.util.zip.ZipFile
 
 /**
  * "Did this method's body change between A and B?" — a hash of one method's instructions for each
@@ -66,7 +65,7 @@ class BodyHashService(private val config: AppConfig, private val file: IndexFile
     private fun hashesIn(version: String, namespace: String, names: VersionNames?, targets: List<Target>): List<String?> {
         val jar = config.sources.remappedJar(version, namespace) ?: return targets.map { null }
         val remapper = names?.let { intermediaryRemapper(it, namespace) }
-        return ZipFile(jar.toFile()).use { zip ->
+        return config.sources.open(jar).use { zip ->
             targets.map { target ->
                 val entry = zip.getEntry("${target.owner}.class") ?: return@map null
                 val bytes = zip.getInputStream(entry).use { it.readBytes() }

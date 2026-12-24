@@ -1,19 +1,22 @@
 package xyz.nikitacartes.mappinglens.service
 
 import xyz.nikitacartes.mappinglens.config.AppConfig
+import xyz.nikitacartes.mappinglens.db.ResourceFiles
 import xyz.nikitacartes.mappinglens.db.ResourceIndex
 import xyz.nikitacartes.mappinglens.ingestion.ResourceRepository
 import xyz.nikitacartes.mappinglens.model.*
+import java.nio.file.Files
 import java.nio.file.Paths
+import java.nio.file.attribute.FileTime
 import java.sql.Connection
 import java.sql.ResultSet
 
 /**
  * Reads the resource index and the mcmeta clone.
  *
- * A fresh connection is opened for each call, as everywhere else in the stateless server: SQLite
- * costs about a millisecond to open a file and a pool would hold locks across requests. The index
- * holds no file content, so every byte the caller asks for comes from `git cat-file`.
+ * The versions and the files are in memory. A search opens a connection of its own, because a server
+ * that keeps the file open stops the indexer from replacing it on Windows. The index holds no file
+ * content, so every byte the caller asks for comes from `git cat-file`.
  */
 class ResourceService(private val appConfig: AppConfig) {
 
@@ -23,55 +26,38 @@ class ResourceService(private val appConfig: AppConfig) {
     val available: Boolean =
         appConfig.resources.repo.isNotBlank() && ResourceIndex.exists(appConfig.databasePath)
 
-    private fun <T> read(block: (Connection) -> T): T? =
-        ResourceIndex.openReadOnly(appConfig.databasePath)?.use(block)
+    private var loaded: Pair<FileTime, ResourceFiles>? = null
 
-    fun versions(): ResourceVersionListResponse? = read { conn ->
-        val branches = HashMap<Int, MutableList<String>>()
-        conn.query("SELECT ord, branch FROM branch_versions") { rs ->
-            branches.getOrPut(rs.getInt(1)) { mutableListOf() } += rs.getString(2)
-        }
-        val versions = mutableListOf<ResourceVersion>()
-        conn.query(
-            "SELECT ord, mcmeta_id, name, version_id, release_type, release_time FROM versions ORDER BY ord DESC"
-        ) { rs ->
-            versions += ResourceVersion(
-                ord = rs.getInt(1),
-                mcmetaId = rs.getString(2),
-                name = rs.getString(3),
-                versionId = rs.getString(4),
-                releaseType = rs.getString(5),
-                releaseTime = rs.getString(6),
-                branches = branches[rs.getInt(1)]?.sorted().orEmpty(),
-            )
-        }
-        ResourceVersionListResponse(versions)
+    /** The files of the index, read again when the indexer has replaced it. Null when it is gone. */
+    @Synchronized
+    private fun files(): ResourceFiles? {
+        val index = ResourceIndex.path(appConfig.databasePath)
+        if (!Files.exists(index)) return null
+        val time = Files.getLastModifiedTime(index)
+        loaded?.let { (at, files) -> if (at == time) return files }
+        return ResourceIndex.openReadOnly(appConfig.databasePath)?.use { ResourceFiles(it) }?.also { loaded = time to it }
     }
 
+    fun versions(): ResourceVersionListResponse? = files()?.let { ResourceVersionListResponse(it.versions) }
+
     /** One directory level of [branch] at [version], or null when the version is unknown. */
-    fun tree(version: String, branch: String, path: String): ResourceTreeResponse? = read { conn ->
-        val ord = conn.ordOf(version) ?: return@read null
+    fun tree(version: String, branch: String, path: String): ResourceTreeResponse? {
+        val index = files() ?: return null
+        val ord = index.ordOf(version) ?: return null
         val prefix = normalizeDir(path)
         val dirs = sortedSetOf<String>()
         val files = mutableListOf<ResourceEntry>()
-        conn.query(
-            """
-            SELECT p.path, b.sha, b.size
-            FROM paths p JOIN runs r ON r.path_id = p.path_id JOIN blobs b ON b.blob_id = r.blob_id
-            WHERE p.branch = ? AND p.path >= ? AND p.path < ? AND r.from_ord <= ? AND r.to_ord >= ?
-            """.trimIndent(),
-            branch, prefix, prefixEnd(prefix), ord, ord,
-        ) { rs ->
-            val full = rs.getString(1)
-            val rest = full.removePrefix(prefix)
+        for (file in index.under(branch, prefix)) {
+            val blob = file.at(ord) ?: continue
+            val rest = file.path.removePrefix(prefix)
             val slash = rest.indexOf('/')
             if (slash >= 0) {
                 dirs += rest.substring(0, slash)
             } else {
-                files += ResourceEntry(rest, full, false, rs.getLong(3), rs.getString(2))
+                files += ResourceEntry(rest, file.path, false, blob.size, blob.sha)
             }
         }
-        ResourceTreeResponse(
+        return ResourceTreeResponse(
             version = version,
             branch = branch,
             path = prefix.removeSuffix("/"),
@@ -80,58 +66,38 @@ class ResourceService(private val appConfig: AppConfig) {
     }
 
     /** The blob id and bytes of one file, or null when it is absent at that version. */
-    fun file(version: String, branch: String, path: String): Pair<String, ByteArray>? = read { conn ->
-        val ord = conn.ordOf(version) ?: return@read null
-        var sha: String? = null
-        conn.query(
-            """
-            SELECT b.sha FROM paths p JOIN runs r ON r.path_id = p.path_id JOIN blobs b ON b.blob_id = r.blob_id
-            WHERE p.branch = ? AND p.path = ? AND r.from_ord <= ? AND r.to_ord >= ? LIMIT 1
-            """.trimIndent(),
-            branch, path, ord, ord,
-        ) { rs -> sha = rs.getString(1) }
-        sha?.let { s -> repo.read(s)?.let { s to it } }
+    fun file(version: String, branch: String, path: String): Pair<String, ByteArray>? {
+        val index = files() ?: return null
+        val sha = index.file(branch, path)?.at(index.ordOf(version) ?: return null)?.sha ?: return null
+        return repo.read(sha)?.let { sha to it }
     }
 
     /** Every path of [branch] that differs between the two versions, under [path]. */
-    fun diff(from: String, to: String, branch: String, path: String): ResourceDiffResponse? = read { conn ->
-        val fromOrd = conn.ordOf(from) ?: return@read null
-        val toOrd = conn.ordOf(to) ?: return@read null
-        val before = conn.state(branch, normalizeDir(path), fromOrd)
-        val after = conn.state(branch, normalizeDir(path), toOrd)
-        val changes = (before.keys + after.keys).sorted().mapNotNull { p ->
-            val a = before[p]
-            val b = after[p]
+    fun diff(from: String, to: String, branch: String, path: String): ResourceDiffResponse? {
+        val index = files() ?: return null
+        val fromOrd = index.ordOf(from) ?: return null
+        val toOrd = index.ordOf(to) ?: return null
+        val changes = index.under(branch, normalizeDir(path)).mapNotNull { file ->
+            val a = file.at(fromOrd)?.sha
+            val b = file.at(toOrd)?.sha
             when {
                 a == b -> null
-                a == null -> ResourceChange(p, "added", null, b)
-                b == null -> ResourceChange(p, "removed", a, null)
-                else -> ResourceChange(p, "modified", a, b)
+                a == null -> ResourceChange(file.path, "added", null, b)
+                b == null -> ResourceChange(file.path, "removed", a, null)
+                else -> ResourceChange(file.path, "modified", a, b)
             }
-        }
-        ResourceDiffResponse(from, to, branch, changes)
+        }.toList()
+        return ResourceDiffResponse(from, to, branch, changes)
     }
 
     /** The version ranges over which one path held each of its contents, oldest first. */
-    fun history(branch: String, path: String): ResourceHistoryResponse? = read { conn ->
-        val names = conn.versionNames()
-        val entries = mutableListOf<ResourceHistoryEntry>()
-        conn.query(
-            """
-            SELECT r.from_ord, r.to_ord, b.sha, b.size
-            FROM paths p JOIN runs r ON r.path_id = p.path_id JOIN blobs b ON b.blob_id = r.blob_id
-            WHERE p.branch = ? AND p.path = ? ORDER BY r.from_ord
-            """.trimIndent(),
-            branch, path,
-        ) { rs ->
-            entries += ResourceHistoryEntry(
-                fromVersion = names[rs.getInt(1)].orEmpty(),
-                toVersion = names[rs.getInt(2)].orEmpty(),
-                sha = rs.getString(3),
-                size = rs.getLong(4),
-            )
+    fun history(branch: String, path: String): ResourceHistoryResponse? {
+        val index = files() ?: return null
+        val file = index.file(branch, path) ?: return null
+        val entries = file.runs.map {
+            ResourceHistoryEntry(index.names[it.from].orEmpty(), index.names[it.to].orEmpty(), it.blob.sha, it.blob.size)
         }
-        if (entries.isEmpty()) null else ResourceHistoryResponse(branch, path, entries)
+        return ResourceHistoryResponse(branch, path, entries)
     }
 
     /**
@@ -141,16 +107,18 @@ class ResourceService(private val appConfig: AppConfig) {
      * range that held it. A translation hit names the key, the language file and the range.
      * Returns null for a [version] without resource data.
      */
-    fun search(query: String, type: String, version: String?, limit: Int): ResourceSearchResponse? = read { conn ->
-        val names = conn.versionNames()
-        val ord = version?.let { conn.ordOf(it) ?: return@read null }
+    fun search(query: String, type: String, version: String?, limit: Int): ResourceSearchResponse? {
+        val index = files() ?: return null
+        val ord = version?.let { index.ordOf(it) ?: return null }
         val match = ftsQuery(query)
-        val results = if (type == "translation") {
-            searchTranslations(conn, match, ord, limit, names)
-        } else {
-            searchContent(conn, match, ord, limit, names)
-        }
-        ResourceSearchResponse(query, type, results.size, results)
+        val results = ResourceIndex.openReadOnly(appConfig.databasePath)?.use { conn ->
+            if (type == "translation") {
+                searchTranslations(conn, match, ord, limit, index.names)
+            } else {
+                searchContent(conn, match, ord, limit, index.names)
+            }
+        } ?: return null
+        return ResourceSearchResponse(query, type, results.size, results)
     }
 
     /**
@@ -242,36 +210,6 @@ class ResourceService(private val appConfig: AppConfig) {
         return hits
     }
 
-    /** Path to blob sha for every file of [branch] under [prefix] at [ord]. */
-    private fun Connection.state(branch: String, prefix: String, ord: Int): Map<String, String> {
-        val out = HashMap<String, String>()
-        query(
-            """
-            SELECT p.path, b.sha
-            FROM paths p JOIN runs r ON r.path_id = p.path_id JOIN blobs b ON b.blob_id = r.blob_id
-            WHERE p.branch = ? AND p.path >= ? AND p.path < ? AND r.from_ord <= ? AND r.to_ord >= ?
-            """.trimIndent(),
-            branch, prefix, prefixEnd(prefix), ord, ord,
-        ) { rs -> out[rs.getString(1)] = rs.getString(2) }
-        return out
-    }
-
-    /** A version may be named by its mcmeta id, its display name or its MappingLens version id. */
-    private fun Connection.ordOf(version: String): Int? {
-        var ord: Int? = null
-        query(
-            "SELECT ord FROM versions WHERE mcmeta_id = ? OR name = ? OR version_id = ? LIMIT 1",
-            version, version, version,
-        ) { rs -> ord = rs.getInt(1) }
-        return ord
-    }
-
-    private fun Connection.versionNames(): Map<Int, String> {
-        val out = HashMap<Int, String>()
-        query("SELECT ord, name FROM versions") { rs -> out[rs.getInt(1)] = rs.getString(2) }
-        return out
-    }
-
     /** Runs [statement] with [params] bound in order and hands every row to [row]. */
     private fun Connection.query(statement: String, vararg params: Any?, row: (ResultSet) -> Unit) {
         prepareStatement(statement).use { ps ->
@@ -286,14 +224,11 @@ class ResourceService(private val appConfig: AppConfig) {
     }
 
     companion object {
-        /** `""` and `"assets"` both mean a directory; the tree query needs the trailing slash. */
+        /** `""` and `"assets"` both mean a directory, and the paths under it start with the trailing slash. */
         fun normalizeDir(path: String): String {
             val clean = path.trim().trim('/')
             return if (clean.isEmpty()) "" else "$clean/"
         }
-
-        /** The exclusive upper bound of a prefix range, so the unique index on (branch, path) is used. */
-        fun prefixEnd(prefix: String): String = prefix + Char(0xFFFF)
 
         /**
          * Turns what the reader typed into an FTS5 expression.
