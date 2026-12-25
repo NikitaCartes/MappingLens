@@ -30,7 +30,7 @@ services:
       # keeps every file and makes no packs. Keep it empty when another program reads the same store.
       KEEP_FILES_DAYS: ""
       # The mcmeta branches the resource explorer indexes. All four cost 2.1 GiB in one clone plus
-      # 313 MiB of index; "diff registries" alone costs 1.2 GiB and drops the textures, the sounds
+      # 301 MiB of index; "diff registries" alone costs 1.2 GiB and drops the textures, the sounds
       # and the language files. An empty value leaves the feature off and clones nothing, and
       # /api/v1/resources then answers 404 resources_disabled.
       MCMETA_BRANCHES: assets diff registries atlas

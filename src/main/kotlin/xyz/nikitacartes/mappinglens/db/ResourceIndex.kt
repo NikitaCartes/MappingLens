@@ -115,7 +115,6 @@ object ResourceIndex {
                 );
                 """.trimIndent()
             )
-            st.execute("CREATE UNIQUE INDEX paths_key ON paths(branch, path);")
             st.execute(
                 """
                 CREATE TABLE blobs(
@@ -138,8 +137,6 @@ object ResourceIndex {
                 );
                 """.trimIndent()
             )
-            st.execute("CREATE INDEX runs_path ON $RUNS(path_id, from_ord);")
-            st.execute("CREATE INDEX runs_span ON $RUNS(from_ord, to_ord);")
             st.execute("CREATE INDEX runs_blob ON $RUNS(blob_id);")
             // Contentless: a hit reports which blob matched, and the bytes come from git.
             st.execute(
@@ -163,7 +160,6 @@ object ResourceIndex {
                 );
                 """.trimIndent()
             )
-            st.execute("CREATE INDEX translations_key ON translations(key_id);")
             st.execute(
                 "CREATE VIRTUAL TABLE translations_fts USING fts5(value, " +
                     "tokenize='unicode61 remove_diacritics 2', content='');"

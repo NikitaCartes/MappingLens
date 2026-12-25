@@ -3,11 +3,13 @@ package xyz.nikitacartes.mappinglens.db
 import xyz.nikitacartes.mappinglens.config.AppConfig
 import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.inTransaction
 import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.number
+import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.one
 import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.rows
 import xyz.nikitacartes.mappinglens.ingestion.SourceFileInfo
 import xyz.nikitacartes.mappinglens.ingestion.UnifiedClassEntry
 import xyz.nikitacartes.mappinglens.ingestion.UnifiedMemberEntry
 import xyz.nikitacartes.mappinglens.service.Descriptors
+import org.slf4j.LoggerFactory
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -47,7 +49,7 @@ class IndexWriter(databasePath: String) : AutoCloseable {
         }
         official = Numbering().also { all -> index.officialMembers.forEach { all.add(it!!) } }
         texts = HashMap()
-        conn.rows("SELECT data FROM texts ORDER BY first") { IntUnpacker(it.getBytes(1)) }.forEach { ints ->
+        conn.rows("SELECT data FROM texts ORDER BY first") { IntUnpacker(inflate(it.getBytes(1))) }.forEach { ints ->
             while (ints.hasNext) {
                 val path = ints.next()
                 texts[Text(ints.next(), path, (ints.next().toLong() shl 32) or (ints.next().toLong() and 0xFFFFFFFFL))] = texts.size
@@ -228,7 +230,10 @@ class IndexWriter(databasePath: String) : AutoCloseable {
                 ps.executeQuery().use { if (it.next()) it.getInt(1) else null }
             }
         }
-        val new = rows.filterIndexed { at, _ -> known[at] == null }.let { rest -> rest.zip(rest.parallelStream().map { deflate(it.text) }.toList()) }
+        val new = rows.filterIndexed { at, _ -> known[at] == null }.let { rest ->
+            val older = newest(table, ns, rest.map { it.owner })
+            rest.zip(rest.indices.toList().parallelStream().map { Delta.shrink(rest[it].text, older[it]) }.toList())
+        }
         val added = conn.prepareStatement("INSERT INTO $table(ns, owner, hash, data) VALUES ($ns, ?, ?, ?)").use { ps ->
             val first = conn.number("SELECT IFNULL(MAX(id), 0) FROM $table") + 1
             new.forEach { (row, data) ->
@@ -243,6 +248,57 @@ class IndexWriter(databasePath: String) : AutoCloseable {
         val ids = (known.filterNotNull() + added).sorted().toIntArray()
         writePart(version, "$table-$namespace", jar, IntPacker().apply { addAll(ids) }.deflated())
         writeStrings(firstString)
+    }
+
+    /** The newest text of each one of [owners] with its number. A new class has none. */
+    private fun newest(table: String, ns: Int, owners: List<Int>): List<List<Pair<Int, ByteArray>>> =
+        conn.prepareStatement("SELECT IFNULL(MAX(id), 0) FROM $table WHERE ns = $ns AND owner = ?").use { last ->
+            conn.prepareStatement("SELECT data FROM $table WHERE id = ?").use { data ->
+                owners.map { owner ->
+                    val id = last.one(owner) { it.getInt(1) }!!
+                    listOfNotNull(if (id == 0) null else Delta.base(id) { number -> data.one(number) { it.getBytes(1) }!! })
+                }
+            }
+        }
+
+    /**
+     * An index of 15.1 or before holds every text of `decls` and `refs` in full. This stores the differences
+     * instead, one time. A server can read the index meanwhile, because the text of a number stays the same.
+     */
+    fun shrinkOldTexts() {
+        if (conn.number("PRAGMA user_version") != 0) return
+        for (table in listOf("decls", "refs")) {
+            val owners = conn.rows("SELECT id, ns, owner FROM $table ORDER BY ns, owner, id") { it.getInt(1) to (it.getInt(2) to it.getInt(3)) }
+                .groupBy({ it.second }, { it.first }).values.filter { it.size > 1 }
+            if (owners.isNotEmpty()) log.info("Shrinking {} of {} classes", table, owners.size)
+            for (some in owners.chunked(500)) write {
+                val old = conn.prepareStatement("SELECT data FROM $table WHERE id = ?").use { ps -> some.map { ids -> ids.map { id -> ps.one(id) { it.getBytes(1) }!! } } }
+                val new = some.indices.toList().parallelStream().map { shrink(some[it], old[it]) }.toList()
+                conn.prepareStatement("UPDATE $table SET data = ? WHERE id = ?").use { ps ->
+                    some.zip(new).forEach { (ids, data) -> ids.zip(data).forEach { (id, bytes) -> ps.setBytes(1, bytes); ps.setInt(2, id); ps.addBatch() } }
+                    ps.executeBatch()
+                }
+            }
+        }
+        conn.createStatement().use { st ->
+            // The copy that VACUUM makes is as large as the index, so it goes into a file.
+            st.execute("PRAGMA temp_store=FILE")
+            st.execute("VACUUM")
+            st.execute("PRAGMA user_version=1")
+            st.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
+    }
+
+    /** The texts of one class again, each one based on the one before it. A run that stopped can have done some of them. */
+    private fun shrink(ids: List<Int>, old: List<ByteArray>): List<ByteArray> {
+        val texts = HashMap<Int, ByteArray>()
+        val new = HashMap<Int, ByteArray>()
+        for ((at, id) in ids.withIndex()) {
+            val text = inflate(old[at]).let { if (baseOf(old[at]) == 0) it else Delta.apply(it, texts.getValue(baseOf(old[at]))) }
+            new[id] = Delta.shrink(text, listOfNotNull(if (at == 0) null else Delta.base(ids[at - 1], new::getValue)))
+            texts[id] = text
+        }
+        return ids.map(new::getValue)
     }
 
     private fun hash(text: ByteArray): Long = ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(text)).long
@@ -279,6 +335,8 @@ class IndexWriter(databasePath: String) : AutoCloseable {
     override fun close() = conn.close()
 
     companion object {
+        private val log = LoggerFactory.getLogger(IndexWriter::class.java)
+
         /** The number that a row carries for [namespace]. */
         internal fun namespaceId(namespace: String): Int = AppConfig.ALL_MAPPINGS.indexOf(namespace)
     }

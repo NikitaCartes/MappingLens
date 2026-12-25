@@ -3,6 +3,23 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [16.0]
+
+No reindex is needed. The first `index` run rewrites the tables `decls` and `refs` in place, which takes about
+a minute for 555 versions, and the server answers meanwhile. After that run, a program before 16.0 cannot read
+the index. To go back, build the index again.
+
+### Changed
+- The index of 555 versions takes 0.8 GB, where it took 1.9 GB. Most texts in `decls` and `refs` hold only
+  the differences to the text that the class had before.
+- `mappinglens-jars.db` takes 1.4 GB for 555 versions, where it took 4.1 GB. A changed class holds only the
+  differences too, and the official classes lie there with their intermediary names. The answers are the same.
+- The index of the resources is a tenth smaller, because four indexes that no query used are gone.
+
+### Upgrading
+- Delete `mappinglens-jars.db` before the first run when 15.0 or 15.1 made it. The new program cannot read the old
+  pack. Do this only when the artifact store still holds its files.
+
 ## [15.1]
 
 The indexes are the same, so no reindex is needed.

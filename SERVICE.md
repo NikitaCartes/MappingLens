@@ -79,7 +79,10 @@ into two SQLite files beside the index:
 | `mappinglens-jars.db`     | Classes and sources of every version, and the signatures of the libraries     | `serve` and `index` |
 | `mappinglens-mappings.db` | The mapping files                                                             | `index`           |
 
-The packs hold equal files one time, whatever the number of the versions. The class files and the sources
+The packs hold equal files one time, whatever the number of the versions. A class or a source that changed
+takes only the differences to its last content, and a read joins up to 17 of them, which takes 0.05 ms on
+average. The obfuscation gives new names to every version, so the official classes lie in the pack with
+their intermediary names, and the reader puts the official names back. The class files and the sources
 are the same byte for byte. The libraries lose the code of their methods, because `tokens` reads only
 the declarations. The packs do not hold the assets and the data of the jars, because the program does
 not read them.
@@ -685,7 +688,7 @@ When no clone is configured, or its index was never built, every endpoint answer
 bytecode or git blobs, which are read on demand from the read-only store.
 
 Two versions share nearly all of their content, so the index stores each content one time and gives it a
-number. A version is a list of numbers. All 555 versions take 1.9 GB, where the five files of 13.x took
+number. A version is a list of numbers. All 555 versions take 0.8 GB, where the five files of 13.x took
 50 GB with one row for each version and class:
 
 - **`versions`** has one row for each version: the metadata, the semver order, the counts and the files
@@ -699,8 +702,9 @@ number. A version is a list of numbers. All 555 versions take 1.9 GB, where the 
   `-decl=none` skips it.
 - **`refs`** holds the text of a class for `references`: who references each of its members. One row is a
   class and not a member, because a class is the unit that the readers ask for and because it deflates
-  6.8 times where a member deflates 2.7 times. `index` builds it for the releases, `-refs=all` for every
-  version, and `-refs=none` skips it.
+  6.8 times where a member deflates 2.7 times. In both tables, most rows hold only the differences to the
+  text that the class had before, so a read of one text joins up to 17 rows. `index` builds `refs` for
+  the releases, `-refs=all` for every version, and `-refs=none` skips it.
 - **`texts`, `yarn_words` and `mojmap_words`** hold the words of the source files in contentless FTS5
   tables. The matching lines come from the decompiled jar.
 - **`parts`** has one row for each version and kind of content, with the numbers. The row of a jar also
@@ -721,7 +725,7 @@ The index of the resources is a file of its own:
   table is `runs`: one row covers `(path, blob, from_ord, to_ord)`, and the same 199k rows answer
   the tree, the diff, the history and the versions of a search hit. Beside it sit a contentless FTS5
   index over the 85k text blobs and 1.87M rows for the runs of a translation key. The whole file is
-  313 MiB over 450 versions of four branches, and one build takes under a minute. The bytes come
+  301 MiB over 479 versions of four branches, and one build takes under a minute. The bytes come
   from the clone, through `git cat-file`. A build writes `mappinglens-resources.db.tmp` and replaces
   the index at the end, so `serve` answers from the old index until then. `serve` keeps the paths and the
   runs in memory, about 30 MB, and reads them again when the file has changed.

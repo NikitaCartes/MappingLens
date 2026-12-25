@@ -18,6 +18,7 @@ import java.nio.file.attribute.FileTime
 import java.time.Duration
 import java.time.Instant
 import kotlin.io.path.extension
+import kotlin.io.path.exists
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.invariantSeparatorsPathString
 import kotlin.io.path.isDirectory
@@ -40,7 +41,12 @@ class StorePacker(private val config: AppConfig) {
     private val sources = config.sources.copy(packs = "")
     private val store = GitCraftStore(root, Paths.get(config.sources.intermediaryMappings))
 
-    private class Item(val path: Path, val pack: PackFile, val replaced: List<String>, val keeps: (String) -> Boolean)
+    private class Item(
+        val path: Path, val pack: PackFile, val replaced: List<String>,
+        /** The version and the start of the file name, for a jar that has relatives in other versions. */
+        val role: Pair<String, String>? = null,
+        val keeps: (String) -> Boolean,
+    )
 
     /**
      * Packs the store, and deletes the files that are older than [deleteAfter] when it is set. A list of
@@ -52,7 +58,7 @@ class StorePacker(private val config: AppConfig) {
                 val versions = store.candidateIds()
                 val read = versions.flatMap { jarItems(it, jars) + mappingItems(it, mappings) }
                 val libraries = libraries(versions, jars)
-                val failed = pack(read + libraries)
+                val failed = pack(read + libraries, versions)
                 if (deleteAfter != null) {
                     listOf(jars, mappings).forEach(PackFile::sync)
                     delete(FileTime.from(Instant.now() - deleteAfter), read, libraries, versions)
@@ -75,7 +81,7 @@ class StorePacker(private val config: AppConfig) {
         store.decompiledJar(version, "yarn") to "merged-map_yarn",
         store.decompiledJar(version, "mojmap") to "merged-map_mojmap",
     ).mapNotNull { (jar, prefix) ->
-        jar?.let { Item(it, pack, sameRole(pack, it, prefix)) { name -> name.endsWith(".class") || name.endsWith(".java") || name == "version.json" } }
+        jar?.let { Item(it, pack, sameRole(pack, it, prefix), version to prefix) { name -> name.endsWith(".class") || name.endsWith(".java") || name == "version.json" } }
     }
 
     /** What the pack holds in the folder of [path] for the same purpose. A new build has another name. */
@@ -88,6 +94,24 @@ class StorePacker(private val config: AppConfig) {
         (listOfNotNull(store.yarnTiny(version), store.intermediaryTiny(version)?.takeIf { it.startsWith(root) }) + store.mojmapTinies(version))
             .map { tiny -> Item(tiny, pack, if ("-yarn-build." in tiny.name) sameRole(pack, tiny, "$version-yarn-build.") else emptyList()) { true } }
 
+    /** The jars with the role of [item] in its own version and in the ones before it, the nearest one first. */
+    private fun relatives(item: Item, versions: List<String>): List<String> {
+        val (version, prefix) = item.role ?: return emptyList()
+        val folder = key(item.path.parent.parent)
+        return versions.subList(0, versions.indexOf(version) + 1).asReversed().asSequence()
+            .flatMap { other -> item.pack.list("$folder/$other").filter { it.startsWith(prefix.ifEmpty { "merged-" }) }.map { "$folder/$other/$it" } }
+            .take(RELATIVES).toList()
+    }
+
+    /**
+     * The intermediary names of the obfuscated classes, or the mojmap names of a version without them. An
+     * obfuscated name has no package, and a class with one keeps its name.
+     */
+    private fun stableNames(version: String): Map<String, String> =
+        (listOfNotNull(store.intermediaryTiny(version) ?: store.yarnTiny(version)).ifEmpty { store.mojmapTinies(version) })
+            .filter { it.exists() }.flatMap { Files.readAllLines(it) }.map { it.split('\t') }
+            .filter { it.size > 2 && (it[0] == "c" || it[0] == "CLASS") && '/' !in it[1] && it[2].isNotEmpty() }.associate { it[1] to it[2] }
+
     /** The libraries that the versions name, and the list of them for each version. */
     private fun libraries(versions: List<String>, pack: PackFile): List<Item> {
         val names = versions.flatMapTo(sortedSetOf()) { version ->
@@ -98,10 +122,10 @@ class StorePacker(private val config: AppConfig) {
             if (libraries.isNotEmpty() && pack.open(list)?.read("")?.contentEquals(text) != true) pack.add(list, text.size.toLong(), 0, mapOf("" to text))
             libraries
         }
-        return names.map { root.resolve(LIBRARIES).resolve(it) }.filter { it.isRegularFile() }.map { Item(it, pack, emptyList(), ClassJar::isOnClassPath) }
+        return names.map { root.resolve(LIBRARIES).resolve(it) }.filter { it.isRegularFile() }.map { Item(it, pack, emptyList(), keeps = ClassJar::isOnClassPath) }
     }
 
-    private fun pack(items: List<Item>): List<Path> {
+    private fun pack(items: List<Item>, versions: List<String>): List<Path> {
         val todo = items.filterNot { it.pack.holds(key(it.path), it.path) }
         if (todo.isEmpty()) return emptyList()
         log.info("Packing {} files", todo.size)
@@ -110,7 +134,8 @@ class StorePacker(private val config: AppConfig) {
             try {
                 item.pack.add(
                     key(item.path), Files.size(item.path), item.path.getLastModifiedTime().toMillis(), files.getOrThrow(),
-                    splitNames = key(item.path).startsWith("mc-versions/"), replaced = item.replaced,
+                    stableNames = if (item.role?.second == "") stableNames(item.role.first) else emptyMap(),
+                    relatives = relatives(item, versions), replaced = item.replaced,
                 )
             } catch (e: Exception) {
                 log.error("Failed to pack {}: {}", item.path, e.message, e)
@@ -171,5 +196,8 @@ class StorePacker(private val config: AppConfig) {
     private companion object {
         const val LIBRARIES = "libraries"
         const val LISTS = "library-lists"
+
+        /** An unobfuscated variant stands between two versions, so the nearest jar alone is not enough. */
+        const val RELATIVES = 4
     }
 }

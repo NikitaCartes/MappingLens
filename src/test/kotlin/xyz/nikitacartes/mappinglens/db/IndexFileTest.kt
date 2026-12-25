@@ -41,6 +41,42 @@ class IndexFileTest {
     }
 
     @Test
+    fun `the texts of a class are stored as differences, also in an index of an older program`(@TempDir tmp: Path) {
+        val path = tmp.resolve("texts.db").toString()
+        val texts = (1..40).map { version -> (1..300).joinToString("\n") { "line $it of ${if (it == version) "this" else "every"} version" }.encodeToByteArray() }
+        fun stored(): Map<Int, ByteArray> = Fixtures.openDb(path).use { db ->
+            db.read { conn -> conn.createStatement().executeQuery("SELECT id, data FROM refs").use { buildMap { while (it.next()) put(it.getInt(1), it.getBytes(2)) } } }
+        }
+        fun check(message: String) {
+            val rows = stored()
+            fun text(id: Int): ByteArray = rows.getValue(id).let { if (baseOf(it) == 0) inflate(it) else Delta.apply(inflate(it), text(baseOf(it))) }
+            assertEquals(texts.map { it.decodeToString() }, rows.keys.sorted().map { text(it).decodeToString() }, message)
+            assertEquals(3, rows.values.count { baseOf(it) == 0 }, "$message: a way to a full text has at most 16 steps")
+        }
+        IndexWriter(path).use { writer ->
+            texts.forEachIndexed { at, text ->
+                writer.writeVersion(Fixtures.version("1.$at"), listOf(Fixtures.cls("pkg/Foo")), emptyMap())
+                writer.writeOwners(at + 1, "refs", "mojmap", "jar", mapOf("pkg/Foo" to text))
+            }
+        }
+        check("a new index")
+
+        IndexFile.open(IndexFile.path(path), writable = true).use { conn ->
+            conn.prepareStatement("UPDATE refs SET data = ? WHERE id = ?").use { ps ->
+                texts.forEachIndexed { at, text -> ps.setBytes(1, deflate(text)); ps.setInt(2, at + 1); ps.executeUpdate() }
+            }
+            conn.createStatement().use { it.execute("PRAGMA user_version=0") }
+        }
+        assertEquals(40, stored().values.count { baseOf(it) == 0 })
+        IndexWriter(path).use { it.shrinkOldTexts() }
+        check("an old index")
+        // As after a run that stopped before its end.
+        IndexFile.open(IndexFile.path(path), writable = true).use { conn -> conn.createStatement().use { it.execute("PRAGMA user_version=0") } }
+        IndexWriter(path).use { it.shrinkOldTexts() }
+        check("a second run")
+    }
+
+    @Test
     fun `a write that fails leaves nothing behind`(@TempDir tmp: Path) {
         val path = tmp.resolve("fails.db").toString()
         IndexWriter(path).use { writer ->

@@ -38,6 +38,9 @@ class JarContents(private val config: AppConfig, private val file: IndexFile) {
         private val idsOf = HashMap<Int, List<Int>>()
         private val contents = lruCache<Int, T>(1000)
 
+        // The text of the next version is based on the text of the last one.
+        private val texts = lruCache<Int, ByteArray>(16)
+
         /** Whether the index answers for [version]. Any other version costs a scan. */
         fun covers(version: String): Boolean = index.version(version)?.let { index.holds(it, kind) } ?: false
 
@@ -53,7 +56,12 @@ class JarContents(private val config: AppConfig, private val file: IndexFile) {
                 ids.setInt(1, name)
                 ids.executeQuery().use { buildList { while (it.next()) add(it.getInt(1)) } }
             }.firstOrNull { index.holds(row, kind, it) } ?: return null
-            return contents[id] ?: decode(inflate(data.one(id) { it.getBytes(1) }!!)).also { contents[id] = it }
+            return contents[id] ?: decode(text(id)).also { contents[id] = it }
+        }
+
+        private fun text(id: Int): ByteArray = texts[id] ?: run {
+            val stored = data.one(id) { it.getBytes(1) }!!
+            inflate(stored).let { if (baseOf(stored) == 0) it else Delta.apply(it, text(baseOf(stored))) }.also { texts[id] = it }
         }
 
         private fun scanned(version: String): Map<String, T> {

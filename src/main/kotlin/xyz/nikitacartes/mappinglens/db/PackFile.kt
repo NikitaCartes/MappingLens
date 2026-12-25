@@ -3,8 +3,8 @@ package xyz.nikitacartes.mappinglens.db
 import xyz.nikitacartes.mappinglens.config.lruCache
 import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.inTransaction
 import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.number
+import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.one
 import xyz.nikitacartes.mappinglens.db.IndexFile.Companion.rows
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.Path
@@ -13,26 +13,44 @@ import java.sql.Connection
 import java.sql.PreparedStatement
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.locks.ReentrantLock
+import java.util.zip.Inflater
 import kotlin.concurrent.withLock
 
 /**
  * Files of the GitCraft store in one SQLite file, each content one time.
  *
  * Two versions of Minecraft share most of their classes and their sources, so the jars of 555 versions
- * take a twentieth of their size here. A row of `files` stands for one jar or one mapping file, and it
+ * take a fiftieth of their size here. A row of `files` stands for one jar or one mapping file, and it
  * lists the numbers of the names and of the contents. A mapping file holds one content without a name.
  *
- * The obfuscated names change with every version, so no class of an obfuscated jar returns. Its code
- * does. A row with `strings` stores the code of a class apart from the text of the names, see [split].
+ * Most contents hold only their differences to the content of an older version, see [Delta].
+ *
+ * The obfuscated names change with every version, so no class of an obfuscated jar returns. The pack
+ * holds such a class with the intermediary names of all classes, see [ClassNames].
  */
 class PackFile private constructor(private val file: Path, writable: Boolean) : AutoCloseable {
     private class Row(val id: Int, val size: Long, val modified: Long)
 
-    /** The numbers of the names in ascending order, the content of each one, and the blocks of [split] texts. */
-    private class Listing(val names: IntArray, val contents: IntArray, val strings: IntArray)
+    /**
+     * The numbers of the names in ascending order and the content of each one. In an obfuscated jar, [stable]
+     * has the number of the intermediary name of each class, or 0 for a class without one.
+     */
+    private class Listing(val names: IntArray, val contents: IntArray, val stable: IntArray) {
+        /** The place of each intermediary name. */
+        val places by lazy { IntMap(stable.size).also { map -> stable.forEachIndexed { at, name -> if (name != 0) map[name] = at } } }
+
+        /** The content of the file with the same name in every version, or 0. */
+        fun contentOf(name: Int, stableName: Int): Int {
+            val at = if (stableName == 0) names.binarySearch(name) else places[stableName]
+            return if (at < 0) 0 else contents[at]
+        }
+    }
 
     private class Reader(val conn: Connection) {
-        val content: PreparedStatement = conn.prepareStatement("SELECT data FROM contents WHERE id = ?")
+        private val data: PreparedStatement = conn.prepareStatement("SELECT data FROM contents WHERE id = ?")
+        val inflater = Inflater()
+
+        fun stored(id: Int): ByteArray = data.one(id) { it.getBytes(1) }!!
     }
 
     /** What the file held at one moment. A [StringTable] that grows is a copy, so a reader keeps its own. */
@@ -42,6 +60,9 @@ class PackFile private constructor(private val file: Path, writable: Boolean) : 
     private val lock = ReentrantLock()
     private val idle = ConcurrentLinkedQueue<Reader>()
     private val listings = lruCache<Int, Listing>(LISTINGS)
+
+    // A request over many versions reads a class of each one, and the next one is based on the last one.
+    private val recent = lruCache<Int, ByteArray>(RECENT)
 
     @Volatile
     private var state = State(-1, StringTable(), emptyMap(), emptyMap())
@@ -88,39 +109,38 @@ class PackFile private constructor(private val file: Path, writable: Boolean) : 
 
     fun open(path: String): Jar? {
         val state = state()
+        return listing(state, path)?.let { PackedJar(state.names, it) }
+    }
+
+    private fun listing(state: State, path: String): Listing? {
         val row = state.rows[path] ?: return null
-        val listing = listings[row.id] ?: read { reader ->
-            reader.conn.rows("SELECT entries FROM files WHERE id = ${row.id}") { IntUnpacker(it.getBytes(1)) }.firstOrNull()
+        return listings[row.id] ?: read { reader ->
+            reader.conn.rows("SELECT entries FROM files WHERE id = ${row.id}") { IntUnpacker(inflate(it.getBytes(1))) }.firstOrNull()
                 ?.let { ints -> Listing(ints.nextArray(), ints.nextArray(), ints.nextArray()) }
-        }?.also { listings[row.id] = it } ?: return null
-        return PackedJar(state.names, listing)
+        }?.also { listings[row.id] = it }
     }
 
     private inner class PackedJar(private val table: StringTable, private val listing: Listing) : Jar {
-        // A scan of the whole jar reads each block for 128 classes.
-        private val blocks = arrayOfNulls<ByteArray>(listing.strings.size)
-
         override val names: List<String> get() = listing.names.map { table[it].orEmpty() }.sorted()
 
         override fun read(name: String): ByteArray? {
             val at = listing.names.binarySearch(table.find(name.ifEmpty { null }))
             if (at < 0) return null
-            return read { reader ->
-                val content = reader.content(listing.contents[at])
-                if (listing.strings.isEmpty()) return@read content
-                val number = at / BLOCK
-                val block = ByteBuffer.wrap(blocks[number] ?: reader.content(listing.strings[number]).also { blocks[number] = it })
-                repeat(at % BLOCK) { block.position(block.position() + 4 + block.getInt(block.position())) }
-                join(ByteArray(block.getInt()).also(block::get), content)
-            }
+            val content = read { it.content(listing.contents[at]) }
+            return if (listing.stable.isEmpty()) content else ClassNames.decode(content, ::obfuscated)
         }
+
+        private fun obfuscated(stable: String): String = table[listing.names[listing.places[table.find(stable)]]]!!.removeSuffix(".class")
 
         override fun close() = Unit
     }
 
     private fun Reader.content(id: Int): ByteArray {
-        content.setInt(1, id)
-        return inflate(content.executeQuery().use { it.next(); it.getBytes(1) })
+        recent[id]?.let { return it }
+        val stored = stored(id)
+        val bytes = inflate(stored, inflater)
+        val base = baseOf(stored)
+        return (if (base == 0) bytes else Delta.apply(bytes, content(base))).also { recent[id] = it }
     }
 
     private fun <T> read(block: (Reader) -> T): T {
@@ -135,29 +155,38 @@ class PackFile private constructor(private val file: Path, writable: Boolean) : 
     /**
      * Writes the [files] of the jar at [path], and reads all of them again. The jar can go away after
      * that, so a difference is an error and takes the jar out of the pack. The pack drops [replaced].
+     *
+     * @param stableNames the intermediary names by the names of the classes, for an obfuscated jar.
+     * @param relatives jars that share most of the files, the nearest one first.
      */
     fun add(
         path: String, size: Long, modified: Long, files: Map<String, ByteArray>,
-        splitNames: Boolean = false, replaced: List<String> = emptyList(),
+        stableNames: Map<String, String> = emptyMap(), relatives: List<String> = emptyList(), replaced: List<String> = emptyList(),
     ) {
-        val names = state().names.copy()
+        val state = state()
+        val names = state.names.copy()
         val first = names.size
         val entries = files.entries.map { (name, bytes) -> names.add(name.ifEmpty { null }) to bytes }.sortedBy { it.first }
-        val parts = entries.parallelStream().map { (_, bytes) -> if (splitNames) split(bytes) else EMPTY to bytes }.toList()
+        // A name goes back only when the jar holds the class.
+        val renamed = stableNames.filterKeys { "$it.class" in files }
+        val stable = if (renamed.isEmpty()) IntArray(0) else IntArray(entries.size) { at ->
+            names.add(renamed[names[entries[at].first]?.removeSuffix(".class")])
+        }
+        val older = relatives.mapNotNull { listing(state, it) }
+        val parts = (0 until entries.size).toList().parallelStream().map { at ->
+            val (name, bytes) = entries[at]
+            val bases = older.map { it.contentOf(name, stable.getOrElse(at) { 0 }) }.filter { it != 0 }.distinct().take(CANDIDATES)
+            (if (stable.isEmpty()) bytes else ClassNames.encode(bytes, renamed::get)) to bases
+        }.toList()
         lock.withLock {
             conn.inTransaction {
-                val contents = write(parts.map { it.second })
-                val strings = if (!splitNames) IntArray(0) else write(
-                    parts.chunked(BLOCK) { block ->
-                        ByteBuffer.allocate(block.sumOf { it.first.size + 4 }).apply { block.forEach { putInt(it.first.size).put(it.first) } }.array()
-                    }
-                )
+                val contents = write(parts)
                 if (names.size > first) {
                     val block = deflate((first until names.size).joinToString("\n") { names[it]!! }.encodeToByteArray())
                     conn.prepareStatement("INSERT INTO names(first, data) VALUES ($first, ?)").use { it.setBytes(1, block); it.executeUpdate() }
                 }
-                val listing = IntPacker().apply { addAll(IntArray(entries.size) { entries[it].first }); addAll(contents); addAll(strings) }.deflated()
-                // ponytail: the contents of a dropped jar stay, about 2 MB for each new yarn build. A rebuild of the pack drops them.
+                val listing = IntPacker().apply { addAll(IntArray(entries.size) { entries[it].first }); addAll(contents); addAll(stable) }.deflated()
+                // ponytail: the contents of a dropped jar stay, under 1 MB for each new yarn build. A rebuild of the pack drops them.
                 conn.prepareStatement("DELETE FROM files WHERE path = ?").use { ps -> (replaced + path).forEach { ps.setString(1, it); ps.executeUpdate() } }
                 conn.prepareStatement("INSERT INTO files(path, size, modified, entries) VALUES (?, $size, $modified, ?)").use {
                     it.setString(1, path)
@@ -178,9 +207,9 @@ class PackFile private constructor(private val file: Path, writable: Boolean) : 
         }
     }
 
-    /** The number of each one of [contents]. A content that the file does not hold goes into it. */
-    private fun write(contents: List<ByteArray>): IntArray {
-        val hashes = contents.parallelStream().map { ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(it)).long }.toList()
+    /** The number of each one of [contents], which come with their possible bases. A content that the file does not hold goes into it. */
+    private fun write(contents: List<Pair<ByteArray, List<Int>>>): IntArray {
+        val hashes = contents.parallelStream().map { ByteBuffer.wrap(MessageDigest.getInstance("SHA-256").digest(it.first)).long }.toList()
         val ids = HashMap<Long, Int>()
         conn.prepareStatement("SELECT id FROM contents WHERE hash = ?").use { ps ->
             for (hash in hashes) if (hash !in ids) {
@@ -189,7 +218,10 @@ class PackFile private constructor(private val file: Path, writable: Boolean) : 
             }
         }
         val new = hashes.indices.filter { hashes[it] !in ids }.distinctBy { hashes[it] }
-        val data = new.parallelStream().map { deflate(contents[it]) }.toList()
+        val data = new.parallelStream().map { at ->
+            val (bytes, bases) = contents[at]
+            Delta.shrink(bytes, read { reader -> bases.mapNotNull { Delta.base(it, reader::stored) } })
+        }.toList()
         var next = conn.number("SELECT IFNULL(MAX(id), 0) FROM contents")
         conn.prepareStatement("INSERT INTO contents(id, hash, data) VALUES (?, ?, ?)").use { ps ->
             new.forEachIndexed { at, position ->
@@ -208,16 +240,18 @@ class PackFile private constructor(private val file: Path, writable: Boolean) : 
 
     override fun close() {
         conn.close()
-        generateSequence { idle.poll() }.forEach { it.conn.close() }
+        generateSequence { idle.poll() }.forEach { it.conn.close(); it.inflater.end() }
     }
 
     companion object {
-        /** The classes that share one block of texts. A block costs 1 ms to read and holds about 150 KB. */
-        private const val BLOCK = 128
+        /** With how many older contents a new one is compared. */
+        private const val CANDIDATES = 2
 
         // ponytail: 70 KB each. A request over all versions reads 1,000 of them, which costs 0.2 ms each.
         private const val LISTINGS = 256
-        private val EMPTY = ByteArray(0)
+
+        // ponytail: 8 KB each on average, and 20 MB when all of them are among the largest classes.
+        private const val RECENT = 64
 
         fun open(file: Path): PackFile = PackFile(file, writable = false)
 
@@ -235,73 +269,6 @@ class PackFile private constructor(private val file: Path, writable: Boolean) : 
                 "CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT NOT NULL UNIQUE, " +
                     "size INTEGER NOT NULL, modified INTEGER NOT NULL, entries BLOB NOT NULL)"
             )
-        }
-
-        /**
-         * The text constants of the class file [bytes], and the class file without them. The second part
-         * holds no name, so it stays the same when the obfuscation of the next version gives new names.
-         * A file that is not a class has no text.
-         */
-        internal fun split(bytes: ByteArray): Pair<ByteArray, ByteArray> {
-            if (!isClass(bytes)) return EMPTY to bytes
-            val strings = ByteArrayOutputStream(bytes.size)
-            val rest = ByteArrayOutputStream(bytes.size)
-            rest.write(bytes, 0, HEADER)
-            val end = walkConstants(ByteBuffer.wrap(bytes)) { at, size ->
-                if (bytes[at] == TEXT) {
-                    rest.write(TEXT.toInt())
-                    strings.write(bytes, at + 1, size - 1)
-                } else {
-                    rest.write(bytes, at, size)
-                }
-            }
-            rest.write(bytes, end, bytes.size - end)
-            return strings.toByteArray() to rest.toByteArray()
-        }
-
-        /** The class file that [split] gave the two parts of. */
-        internal fun join(strings: ByteArray, rest: ByteArray): ByteArray {
-            if (!isClass(rest)) return rest
-            val out = ByteArrayOutputStream(strings.size + rest.size)
-            out.write(rest, 0, HEADER)
-            var text = 0
-            val end = walkConstants(ByteBuffer.wrap(rest), textIsApart = true) { at, size ->
-                out.write(rest, at, size)
-                if (rest[at] == TEXT) {
-                    val length = 2 + (ByteBuffer.wrap(strings).getShort(text).toInt() and 0xFFFF)
-                    out.write(strings, text, length)
-                    text += length
-                }
-            }
-            out.write(rest, end, rest.size - end)
-            return out.toByteArray()
-        }
-
-        private const val HEADER = 10
-        private const val TEXT: Byte = 1
-
-        private fun isClass(bytes: ByteArray) = bytes.size > HEADER && ByteBuffer.wrap(bytes).getInt() == 0xCAFEBABE.toInt()
-
-        /** Gives the position and the size of each constant to [visit], and returns the position after the last one. */
-        private fun walkConstants(bytes: ByteBuffer, textIsApart: Boolean = false, visit: (Int, Int) -> Unit): Int {
-            var at = HEADER
-            var left = (bytes.getShort(HEADER - 2).toInt() and 0xFFFF) - 1
-            while (left > 0) {
-                val tag = bytes.get(at).toInt()
-                val size = 1 + when (tag) {
-                    1 -> if (textIsApart) 0 else 2 + (bytes.getShort(at + 1).toInt() and 0xFFFF)
-                    3, 4, 9, 10, 11, 12, 17, 18 -> 4
-                    5, 6 -> 8
-                    7, 8, 16, 19, 20 -> 2
-                    15 -> 3
-                    else -> error("Unknown constant $tag in a class file")
-                }
-                visit(at, size)
-                at += size
-                // A long or a double takes two numbers of the constant pool.
-                left -= if (tag == 5 || tag == 6) 2 else 1
-            }
-            return at
         }
     }
 }

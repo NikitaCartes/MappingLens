@@ -126,6 +126,8 @@ class ResourceRepository(private val repoRoot: Path) {
             log.warn("git cat-file --batch failed for {}: {}", repoRoot, e.message)
         } finally {
             process.destroy()
+            // Windows does not delete the folder of the clone while the process lives.
+            process.waitFor()
         }
     }
 

@@ -68,6 +68,7 @@ class IngestPipeline(private val config: AppConfig) {
         }
 
         IndexWriter(config.databasePath).use { index ->
+            index.shrinkOldTexts()
             if (!force) {
                 // Resume: skip the versions that were read from the files the store holds now. A version
                 // with a source scan that failed has no recorded inputs. Re-run with -force to rebuild

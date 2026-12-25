@@ -2,6 +2,7 @@ package xyz.nikitacartes.mappinglens.db
 
 import org.slf4j.LoggerFactory
 import xyz.nikitacartes.mappinglens.config.AppConfig
+import java.nio.LongBuffer
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.Paths
@@ -132,9 +133,9 @@ class IndexFile private constructor(internal val file: Path) : AutoCloseable {
                 .fold(old.strings) { table, names -> (if (table === old.strings) table.copy() else table).also { names.forEach(it::add) } }
             val classes = addClasses(old.classes, conn.blocks("classes", old.classes.size))
             val official = arrayListOf(*old.officialMembers)
-            conn.blocks("official", old.officialMembers.size).parallelStream().map(::IntUnpacker)
+            conn.blocks("official", old.officialMembers.size).parallelStream().map { IntUnpacker(inflate(it)) }
                 .map { ints -> buildList { while (ints.hasNext) add(ints.nextArray()) } }.toList().forEach { official += it }
-            val texts = conn.blocks("texts", old.textPaths.size).map(::IntUnpacker)
+            val texts = conn.blocks("texts", old.textPaths.size).map { IntUnpacker(inflate(it)) }
                 .map { ints -> buildList { while (ints.hasNext) { add(ints.next()); repeat(3) { ints.next() } } }.toIntArray() }
                 .fold(old.textPaths) { all, more -> all + more }
 
@@ -144,7 +145,7 @@ class IndexFile private constructor(internal val file: Path) : AutoCloseable {
                 added.map { (key, part) -> key to ps.one(part.id) { it.getBytes(1) }!! }
             }
             val numbers = data.parallelStream().map { (key, bytes) ->
-                val ints = IntUnpacker(bytes)
+                val ints = IntUnpacker(inflate(bytes))
                 val first = ints.nextArray()
                 if (key.kind != MappingIndex.NAMES) return@map Triple(key, first, null)
                 Triple(key, first, ClassList(first, ints.nextArray(), ints.nextArray(), ints.nextArray()))
@@ -206,6 +207,9 @@ class IndexFile private constructor(internal val file: Path) : AutoCloseable {
             for ((version, ids) in added) {
                 for (id in ids) own(id, version).let { it[version shr 6] = it[version shr 6] or (1L shl version) }
             }
+            // Most contents stand in the same run of versions as many others, and those share one set.
+            val same = HashMap<LongBuffer, LongArray>()
+            for (id in sets.indices) sets[id] = sets[id]?.let { set -> same.getOrPut(LongBuffer.wrap(set)) { set } }
             return sets
         }
 
@@ -280,7 +284,7 @@ class IndexFile private constructor(internal val file: Path) : AutoCloseable {
         }
 
         private fun unpackClasses(block: ByteArray): ClassContents {
-            val ints = IntUnpacker(block)
+            val ints = IntUnpacker(inflate(block))
             val last = IntArray(2 * ClassContents.WIDTH)
             val rows = buildList {
                 while (ints.hasNext) add(
