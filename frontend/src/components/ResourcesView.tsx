@@ -41,6 +41,8 @@ function languageOf(path: string): string {
 
 const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
 
+const sizeText = (bytes: number) => (bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toLocaleString(undefined, { maximumFractionDigits: 1 })} KB`);
+
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 
 /** `assets/minecraft/lang` -> ["", "assets", "assets/minecraft", "assets/minecraft/lang"]. */
@@ -321,7 +323,7 @@ export function ResourcesView() {
               onClick={() => setSelected(entry.path)}
             >
               <span className="resource-path">{entry.name}</span>
-              <span className="resource-size">{entry.size}</span>
+              <span className="resource-size">{entry.size != null && sizeText(entry.size)}</span>
             </li>
           ),
         )}
@@ -336,8 +338,12 @@ export function ResourcesView() {
     if (kind === "image") {
       return (
         <div className="resource-media">
-          {compare && <img alt={`${selected} at ${compare}`} src={resourceFileUrl(compare, branch, selected)} />}
-          <img alt={selected} src={url} />
+          {(compare ? [compare, version] : [version]).map((at) => (
+            <figure key={at}>
+              <figcaption>{versions.find((v) => v.mcmetaId === at)?.name ?? at}</figcaption>
+              <img alt={`${selected} at ${at}`} src={resourceFileUrl(at, branch, selected)} />
+            </figure>
+          ))}
         </div>
       );
     }
@@ -476,7 +482,7 @@ export function ResourcesView() {
                       value={null}
                       options={history.map((entry, i) => ({
                         value: i,
-                        label: `${entry.fromVersion} … ${entry.toVersion} (${entry.size} B)`,
+                        label: `${entry.fromVersion} … ${entry.toVersion} (${sizeText(entry.size)})`,
                       }))}
                       onChange={(i: number | null) => {
                         if (i !== null) showRange(history[i]);

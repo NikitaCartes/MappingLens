@@ -66,3 +66,17 @@ export function simpleClassName(internal: string): string {
   const owner = internal.split("#")[0];
   return owner.slice(owner.lastIndexOf("/") + 1) || owner;
 }
+
+const PRIMITIVES: Record<string, string> = {
+  B: "byte", C: "char", D: "double", F: "float", I: "int", J: "long", S: "short", V: "void", Z: "boolean",
+};
+
+/** `(ILnet/minecraft/Foo;[J)V` as `(int, Foo, long[]): void`, and the type of a field as `: Foo`. */
+export function readableDescriptor(descriptor: string): string {
+  const types = (part: string) =>
+    [...part.matchAll(/(\[*)(?:L([^;]+);|([BCDFIJSVZ]))/g)].map(
+      ([, arrays, name, primitive]) => (name ? simpleClassName(name) : PRIMITIVES[primitive]) + "[]".repeat(arrays.length),
+    );
+  const [, args, result] = /^(?:\((.*)\))?(.*)$/.exec(descriptor)!;
+  return `${args === undefined ? "" : `(${types(args).join(", ")})`}: ${types(result)[0] ?? result}`;
+}

@@ -12,7 +12,10 @@ The address holds the state of the page: the version, the search, the open tab w
 compared pair or the resource. A copied link opens the same view. The other tabs live in the session
 storage of the browser.
 
-The context menu of the source view opens the definition (also F12 or Ctrl+Click), the references, the
+"/" and Ctrl+K go to the search. The arrow keys walk through the results, and Enter opens the first one.
+
+The buttons above the source open the references, the hierarchy and the history of the class. The context
+menu of the source view opens the definition (also F12 or Ctrl+Click), the references, the
 hierarchy, the history of a symbol and the check of a mixin target over a range of versions.
 
 ## Develop

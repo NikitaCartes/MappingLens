@@ -11,6 +11,7 @@ import type {
   VersionInfo,
 } from "./types";
 import { Sidebar, type Mode } from "./components/Sidebar";
+import { StartPage } from "./components/StartPage";
 import { readLink, updateLink } from "./link";
 import { OpenClassProvider, type OpenClassRequest, type OpenViewRequest } from "./openClass";
 import { classKey, nameIn, sameClass, tabLabel, VIEW_KINDS, type CodeTab, type Tab, type ViewKind, type ViewTab } from "./tabs";
@@ -40,6 +41,24 @@ function pickDefaultVersion(versions: VersionInfo[]): string | undefined {
   const latestRelease = versions.find((v) => v.releaseType === "release");
   return (latestRelease ?? versions[0])?.id;
 }
+
+/** The colors of index.css, so the controls of antd match the page around them. */
+const THEME = {
+  algorithm: theme.darkAlgorithm,
+  token: {
+    colorPrimary: "#5b9dff",
+    colorBgContainer: "#1e222b",
+    colorBgElevated: "#262b36",
+    colorBorder: "#2a2f3a",
+    colorBorderSecondary: "#2a2f3a",
+    colorText: "#e6e8ec",
+  },
+  components: {
+    Segmented: { trackBg: "#0f1115", itemSelectedBg: "#2d3749" },
+    Tabs: { horizontalMargin: "0", cardBg: "#171a21" },
+    Tree: { colorBgContainer: "transparent" },
+  },
+};
 
 const isAbort = (err: unknown) => err instanceof DOMException && err.name === "AbortError";
 
@@ -107,8 +126,8 @@ export default function App() {
   // The preference. A version with names in the other namespace alone is shown in that one.
   const [sourceNamespace, setSourceNamespace] = useState(oneOf<SourceNamespace>(link.get("ns"), ["yarn", "mojmap"], "mojmap"));
   const [mode, setMode] = useState(oneOf<Mode>(link.get("mode"), ["search", "browse", "compare"], "search"));
-  // The two explorers: the mappings of the game, and the resources of the game. They share nothing
-  // but the header, so the switch replaces the whole layout instead of a pane inside it.
+  // The mappings of the game and the resources of the game share nothing but the header, so the switch
+  // replaces the whole layout instead of a pane inside it.
   const [explorer, setExplorer] = useState(
     oneOf<"mappings" | "resources">(link.get("explorer"), ["mappings", "resources"], "mappings"),
   );
@@ -133,6 +152,31 @@ export default function App() {
   if (activeKey) opened.add(activeKey);
 
   const debouncedQuery = useDebounced(query, 150);
+
+  // The header has one switch for the three pages. Compare is a mode in the address, as it was before.
+  const page = explorer === "resources" ? "resources" : mode === "compare" ? "compare" : "mappings";
+  const openPage = (next: string) => {
+    setExplorer(next === "resources" ? "resources" : "mappings");
+    if (next !== "resources") setMode(next === "compare" ? "compare" : "search");
+  };
+
+  // "/" and Ctrl+K go to the search from everywhere. "/" stays a character inside a text field, except in
+  // the empty search field, which has the focus at the start.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const field = (e.target as Element).closest?.("input, textarea, [contenteditable]");
+      const typing = field && !(field.matches(".search-input") && !(field as HTMLInputElement).value);
+      const isSearch = (e.key === "/" && !typing) || ((e.ctrlKey || e.metaKey) && e.code === "KeyK");
+      if (!isSearch) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setExplorer("mappings");
+      setMode("search");
+      window.setTimeout(() => document.querySelector<HTMLInputElement>(".search-input")?.select());
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   // Load versions once.
   useEffect(() => {
@@ -265,23 +309,15 @@ export default function App() {
         </p>
       );
     }
-    if (mode === "compare" && versions) {
-      return (
-        <Suspense fallback={<Spin />}>
-          <CompareView
-            versions={versions}
-            initialTo={selectedVersion}
-            namespace={sourceNamespace}
-            onNamespace={setSourceNamespace}
-          />
-        </Suspense>
-      );
-    }
     if (tabs.length === 0) {
       return (
-        <div className="empty-state">
-          <p>Open a class from Search or Browse to view its source and bytecode.</p>
-        </div>
+        <StartPage
+          onSearch={(q) => {
+            setMode("search");
+            setQuery(q);
+          }}
+          onPage={openPage}
+        />
       );
     }
     return (
@@ -320,29 +356,40 @@ export default function App() {
   })();
 
   return (
-    <ConfigProvider theme={{ algorithm: theme.darkAlgorithm, token: { colorPrimary: "#5b9dff" } }}>
+    <ConfigProvider theme={THEME}>
       <AntApp>
         <OpenClassProvider value={tabActions}>
           <div className="app">
           <header className="topbar">
             <h1>MappingLens</h1>
             <Segmented
-              size="small"
-              value={explorer}
+              value={page}
               options={[
                 { value: "mappings", label: "Mappings" },
+                { value: "compare", label: "Compare versions" },
                 { value: "resources", label: "Resources" },
               ]}
-              onChange={(value) => setExplorer(value as typeof explorer)}
+              onChange={openPage}
             />
             <span className="tagline">
-              {explorer === "mappings" ? "Minecraft mappings explorer" : "Minecraft resources explorer"}
+              <kbd>/</kbd> to search
             </span>
           </header>
           {explorer === "resources" ? (
             <div className="layout">
               <Suspense fallback={<Spin />}>
                 <ResourcesView />
+              </Suspense>
+            </div>
+          ) : page === "compare" && versions ? (
+            <div className="layout">
+              <Suspense fallback={<Spin />}>
+                <CompareView
+                  versions={versions}
+                  initialTo={selectedVersion}
+                  namespace={sourceNamespace}
+                  onNamespace={setSourceNamespace}
+                />
               </Suspense>
             </div>
           ) : (

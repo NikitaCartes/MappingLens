@@ -80,10 +80,9 @@ export function ClassTree({ version, namespace }: { version: string; namespace: 
   const boxRef = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(400);
   useLayoutEffect(() => {
-    const measure = () => boxRef.current && setHeight(Math.max(120, boxRef.current.clientHeight));
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
+    const observer = new ResizeObserver(([box]) => setHeight(Math.max(120, box.contentRect.height)));
+    if (boxRef.current) observer.observe(boxRef.current);
+    return () => observer.disconnect();
   }, []);
 
   useEffect(() => {

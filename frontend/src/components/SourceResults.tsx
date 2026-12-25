@@ -39,23 +39,23 @@ export function SourceResults({ query, version, namespace }: Props) {
 
   return (
     <div className="results">
-      <label className="checkbox">
-        <input type="checkbox" checked={everywhere} onChange={(e) => setEverywhere(e.target.checked)} />
-        All versions
-      </label>
+      <div className="source-head">
+        <label className="checkbox">
+          <input type="checkbox" checked={everywhere} onChange={(e) => setEverywhere(e.target.checked)} />
+          All versions
+        </label>
+        {q && loading && <span>Searching…</span>}
+        {response && (
+          <span>
+            {response.totalFiles > response.results.length && `the best ${response.results.length} of `}
+            {response.totalFiles.toLocaleString()} files
+          </span>
+        )}
+      </div>
       {!q ? (
         <p className="hint">Type words of the source in the order they stand, for example level.getBlockState(pos</p>
-      ) : error ? (
-        <p className="hint error">{error}</p>
-      ) : loading ? (
-        <p className="hint">Searching…</p>
       ) : (
-        response && (
-          <p className="hint">
-            {response.totalFiles.toLocaleString()} files
-            {response.totalFiles > response.results.length && `, the best ${response.results.length} are listed`}
-          </p>
-        )
+        error && <p className="hint error">{error}</p>
       )}
       {response?.results.map((hit) => {
         const open = (line?: number) =>

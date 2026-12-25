@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { List, Spin, Tag, Typography } from "antd";
 import { fetchReferences } from "../api";
-import { messageOf } from "../util";
+import { messageOf, readableDescriptor } from "../util";
 import type { ReferenceGroup, ReferenceItem } from "../types";
 import type { ViewTab } from "../tabs";
 import { targetKey, targetTitle } from "../tokens";
@@ -68,9 +68,9 @@ export function ReferencesView({ tab }: { tab: ViewTab }) {
               <span>
                 <strong>{item.ownerSimple}</strong>
                 {item.member && (
-                  <span className="hint">
+                  <span title={item.descriptor ?? undefined}>
                     .{item.member}
-                    {item.descriptor}
+                    {item.descriptor && <span className="dim">{readableDescriptor(item.descriptor)}</span>}
                   </span>
                 )}
                 {item.via && <span className="hint"> via {item.via.slice(item.via.lastIndexOf("/") + 1)}</span>}

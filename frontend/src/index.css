@@ -1,4 +1,8 @@
 :root {
+  /* Dark scrollbars and form controls. */
+  color-scheme: dark;
+  scrollbar-width: thin;
+  scrollbar-color: #3a4150 transparent;
   --bg: #0f1115;
   --bg-elev: #171a21;
   --bg-elev-2: #1e222b;
@@ -51,9 +55,9 @@ code,
 
 .topbar {
   display: flex;
-  align-items: baseline;
-  gap: 0.75rem;
-  padding: 0.75rem 1.25rem;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.4rem 1rem;
   border-bottom: 1px solid var(--border);
   background: var(--bg-elev);
 }
@@ -65,6 +69,15 @@ code,
 .tagline {
   color: var(--text-dim);
   font-size: 0.8rem;
+  margin-left: auto;
+}
+kbd {
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-elev-2);
+  color: var(--text);
+  font: 0.75rem ui-monospace, Consolas, monospace;
 }
 
 .layout {
@@ -81,63 +94,63 @@ code,
   height: 100%;
   border-right: 1px solid var(--border);
   background: var(--bg-elev);
-  padding: 1rem;
-  overflow-y: auto;
   display: flex;
   flex-direction: column;
 }
-.sidebar h2 {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
+/* The controls stay in place, and only the list below them scrolls. */
+.sidebar-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  border-bottom: 1px solid var(--border);
+}
+.sidebar-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.sidebar-version {
+  flex: 1;
+  min-width: 8rem;
+}
+.sidebar-end {
+  margin-left: auto;
+}
+.sidebar-status {
+  margin: -0.15rem 0 -0.35rem;
   color: var(--text-dim);
-  margin: 0 0 0.5rem;
-}
-.sidebar section {
-  margin-bottom: 1.5rem;
-}
-
-.version-select {
-  width: 100%;
-  padding: 0.4rem 0.5rem;
-  background: var(--bg-elev-2);
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  font-size: 0.78rem;
 }
 .checkbox {
   display: flex;
   align-items: center;
   gap: 0.4rem;
-  margin-top: 0.5rem;
   color: var(--text-dim);
   font-size: 0.82rem;
 }
+.facts td {
+  padding: 0.1rem 0.75rem 0.1rem 0;
+}
 
-.ns-availability {
-  display: flex;
-  gap: 0.4rem;
-  margin-top: 0.6rem;
-}
-.ns-availability span {
-  font-size: 0.68rem;
-  padding: 0.1rem 0.4rem;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-}
-.ns-availability .on {
-  color: var(--field);
-  border-color: color-mix(in srgb, var(--field) 40%, var(--border));
-}
-.ns-availability .off {
+.startpage {
+  margin: auto;
+  padding: 2rem;
   color: var(--text-dim);
-  opacity: 0.45;
-  text-decoration: line-through;
 }
-.counts {
-  color: var(--text-dim);
-  font-size: 0.72rem;
-  margin: 0.6rem 0 0;
+.startpage h2 {
+  margin: 1.5rem 0 0.5rem;
+  color: var(--text);
+  font-size: 1rem;
+}
+.startpage ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.startpage li {
+  padding: 0.2rem 0;
 }
 
 .pill-group {
@@ -146,13 +159,17 @@ code,
   gap: 0.35rem;
 }
 .pill {
-  padding: 0.3rem 0.6rem;
+  padding: 0.15rem 0.55rem;
   border-radius: 999px;
   cursor: pointer;
   background: var(--bg-elev-2);
   color: var(--text-dim);
   border: 1px solid var(--border);
   font-size: 0.8rem;
+}
+.pill:hover {
+  color: var(--text);
+  border-color: var(--accent);
 }
 .pill.active {
   background: color-mix(in srgb, var(--accent) 22%, var(--bg-elev-2));
@@ -168,13 +185,15 @@ code,
   overflow: hidden;
 }
 
-/* The search/browse panels live in the (resizable) sidebar; let them scroll. */
 .sidebar-results,
 .sidebar-tree {
   flex: 1;
   min-height: 0;
-  display: flex;
-  flex-direction: column;
+  padding: 0.75rem;
+}
+.sidebar-results {
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 .classtree {
   display: flex;
@@ -186,19 +205,6 @@ code,
   flex: 1;
   min-height: 0;
   overflow: hidden;
-}
-
-.source-ns {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
-}
-.source-ns-label {
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--text-dim);
 }
 
 .result-open {
@@ -226,6 +232,9 @@ code,
 .editor-area > .ant-tabs {
   flex: 0 0 auto;
 }
+.editor-area > .ant-tabs > .ant-tabs-nav {
+  margin: 0;
+}
 .editor-area .ant-tabs-content-holder {
   display: none;
 }
@@ -236,16 +245,6 @@ code,
 .editor-content > .tab-pane {
   height: 100%;
 }
-.empty-state {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  color: var(--text-dim);
-  padding: 2rem;
-  text-align: center;
-}
-
 .codeview {
   display: flex;
   flex-direction: column;
@@ -352,6 +351,8 @@ code,
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  flex: 1;
+  min-width: 0;
 }
 .compare-toolbar {
   display: flex;
@@ -393,6 +394,13 @@ b.renamed {
   min-height: 0;
   height: 100%;
 }
+.compare-tabs > .ant-tabs-nav {
+  margin: 0;
+  padding: 0 0.6rem;
+}
+.compare-patch .hint {
+  padding: 1rem;
+}
 .compare-tabs .ant-tabs-content,
 .compare-tabs .ant-tabs-tabpane {
   height: 100%;
@@ -418,6 +426,9 @@ b.renamed {
   padding: 0;
 }
 .filerow {
+  /* The browser skips the rows outside of the view. Two versions can differ in thousands of files. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 24px;
   padding: 0.2rem 0.4rem;
   cursor: pointer;
   font-family: ui-monospace, monospace;
@@ -450,6 +461,13 @@ b.renamed {
 .compare-patch {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* The editor takes the height below the switch. */
+.compare-patch > section {
+  flex: 1;
   min-height: 0;
 }
 .compare-symbols {
@@ -488,17 +506,11 @@ b.renamed {
   white-space: normal;
 }
 
-.searchbar {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  margin-bottom: 1rem;
-}
 .search-input {
-  flex: 1;
-  padding: 0.6rem 0.8rem;
+  width: 100%;
+  padding: 0.45rem 0.7rem;
   font-size: 0.95rem;
-  background: var(--bg-elev);
+  background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -507,12 +519,6 @@ b.renamed {
   outline: none;
   border-color: var(--accent);
 }
-.search-count {
-  color: var(--text-dim);
-  font-size: 0.8rem;
-  white-space: nowrap;
-}
-
 .dim {
   color: var(--text-dim);
 }
@@ -527,26 +533,44 @@ b.renamed {
 .results {
   display: flex;
   flex-direction: column;
-  gap: 0.6rem;
+}
+.source-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.35rem 0.4rem;
+  font-size: 0.8rem;
+  color: var(--text-dim);
 }
 .result {
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 0.6rem 0.75rem;
+  padding: 0.4rem 0.5rem;
+}
+.result:hover,
+.result:focus-within {
+  background: var(--bg-elev-2);
 }
 .result-head {
   display: flex;
   align-items: center;
-  gap: 0.6rem;
-  flex-wrap: wrap;
+  gap: 0.5rem;
 }
 .result-name {
+  flex: none;
+  max-width: calc(100% - 1.75rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 600;
 }
 .result-desc {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-dim);
-  font-size: 0.82rem;
+  font-size: 0.75rem;
 }
 
 .source-line {
@@ -569,6 +593,7 @@ b.renamed {
 }
 
 .badge {
+  flex: none;
   font-size: 0.66rem;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -589,18 +614,18 @@ b.renamed {
 
 .ns-table {
   border-collapse: collapse;
-  margin-top: 0.5rem;
+  table-layout: fixed;
+  margin-top: 0.15rem;
   width: 100%;
 }
 .ns-table td {
-  padding: 0.12rem 0.3rem;
-  vertical-align: top;
+  padding: 0;
+  line-height: 1.35;
 }
 .ns-label {
   color: var(--text-dim);
-  font-size: 0.76rem;
-  width: 6.5rem;
-  white-space: nowrap;
+  font-size: 0.74rem;
+  width: 5.5rem;
 }
 
 .copyable {
@@ -610,11 +635,20 @@ b.renamed {
   margin: 0;
   cursor: pointer;
   color: var(--text);
-  font-size: 0.82rem;
+  font-family: inherit;
+  font-size: 0.8rem;
   text-align: left;
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
+  max-width: 100%;
+}
+.copyable.from-end .copyable-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* The text runs from its end, so the ellipsis stands at the start. */
+  direction: rtl;
 }
 .copyable:hover .copyable-text {
   text-decoration: underline;
@@ -763,11 +797,19 @@ b.renamed {
   overflow: auto;
   height: 100%;
 }
+.resource-media figure {
+  margin: 0;
+  width: min(45%, 320px);
+}
+.resource-media figcaption {
+  margin-bottom: 0.4rem;
+  color: var(--text-dim);
+}
 .resource-media img {
   /* Block and item textures are 16x16. Shown at their own size they are unreadable, so scale them
      up and keep the pixels square. */
   image-rendering: pixelated;
-  width: min(45%, 320px);
+  width: 100%;
   height: auto;
   background: repeating-conic-gradient(var(--bg-elev-2) 0% 25%, var(--bg-elev) 0% 50%) 0 0 / 16px 16px;
 }

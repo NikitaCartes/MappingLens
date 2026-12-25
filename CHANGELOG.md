@@ -3,6 +3,28 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [16.1]
+
+Only the explorer changed. The API and the indexes are the same, and the old links to the explorer still work.
+
+### Added
+- A start page with examples of a search and with the functions of the source view, which were hidden in the
+  context menu.
+- "/" and Ctrl+K go to the search from every page. The arrow keys walk through the results, and Enter opens
+  the first one.
+- Buttons for the references, the hierarchy and the history of the open class.
+- A filter over the list of the changed files in Compare.
+
+### Changed
+- The header has one switch for the mappings, Compare and the resources. Compare takes the full width.
+- The controls of the sidebar take a third of the height that they took, so more results fit. The list of the
+  results scrolls below them. The numbers of a version are behind the "i" button.
+- A long name loses its start and not its end, so the name of the class or the member stays readable.
+- Results and references show the types of a method as `(Component, float): void`, not as a descriptor. The
+  descriptor is in the tooltip.
+- A release is compared with the release before it, and not with the last snapshot.
+- The list of 6,600 changed files needs a third of the time for its layout.
+
 ## [16.0]
 
 No reindex is needed. The first `index` run rewrites the tables `decls` and `refs` in place, which takes about

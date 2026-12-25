@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { DiffEditor, Editor } from "@monaco-editor/react";
-import { Button, Segmented, Select, Spin, Tabs } from "antd";
+import { Button, Input, Segmented, Select, Spin, Tabs } from "antd";
 import { fetchBytecode, fetchDiff, fetchDiffFiles, fetchPatch, fetchSource, patchDownloadUrl, ApiRequestError } from "../api";
 import type { DiffEntryItem, DiffResponse, FileDiffResponse, SourceNamespace, VersionInfo } from "../types";
 import { availableNamespace, messageOf, simpleClassName } from "../util";
@@ -91,7 +91,10 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
   const defaultTo = initialTo ?? versions[0]?.id;
   const defaultFrom = useMemo(() => {
     const idx = versions.findIndex((v) => v.id === defaultTo);
-    return idx >= 0 && idx + 1 < versions.length ? versions[idx + 1].id : versions[0]?.id;
+    const older = versions.slice(idx + 1);
+    // A release is compared with the release before it, and a snapshot with the version before it.
+    const previous = versions[idx]?.releaseType === "release" ? older.find((v) => v.releaseType === "release") : older[0];
+    return (previous ?? older[0] ?? versions[0])?.id;
   }, [versions, defaultTo]);
 
   const [link] = useState(readLink);
@@ -240,10 +243,29 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
   }, [selectedFile, viewMode, from, to, namespace]);
 
   const fileList = files?.files;
+  const [fileFilter, setFileFilter] = useState("");
+  const needle = useDeferredValue(fileFilter).trim().toLowerCase();
+  const fileRows = useMemo(() => {
+    if (!files) return [];
+    const { modified, added, removed } = files.files;
+    return [
+      ...modified.map((f) => ({ path: f.path, kind: "modified", mark: "~" })),
+      ...added.map((path) => ({ path, kind: "added", mark: "+" })),
+      ...removed.map((path) => ({ path, kind: "removed", mark: "−" })),
+    ];
+  }, [files]);
+  const shownRows = needle ? fileRows.filter((row) => row.path.toLowerCase().includes(needle)) : fileRows;
 
   const filesTab = (
     <div className="compare-files">
       <div className="compare-filelist">
+        <Input
+          size="small"
+          allowClear
+          placeholder={`Filter ${fileRows.length.toLocaleString()} changed files…`}
+          value={fileFilter}
+          onChange={(e) => setFileFilter(e.target.value)}
+        />
         <ul>
           <li
             className={`filerow modified${isWhole ? " active" : ""}`}
@@ -254,37 +276,24 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
         </ul>
         {!fileList ? (
           <p className="hint">Pick two different versions.</p>
-        ) : fileList.added.length + fileList.removed.length + fileList.modified.length === 0 ? (
+        ) : fileRows.length === 0 ? (
           <p className="hint">No changed source files (or source store unavailable).</p>
         ) : (
           <ul>
-            {fileList.modified.map((f) => (
-              <li
-                key={`m:${f.path}`}
-                className={`filerow modified${selectedFile === f.path ? " active" : ""}`}
-                onClick={() => openFile(f.path)}
-              >
-                <span className="filemark">~</span> {f.path}
-              </li>
-            ))}
-            {fileList.added.map((p) => (
-              <li
-                key={`a:${p}`}
-                className={`filerow added${selectedFile === p ? " active" : ""}`}
-                onClick={() => openFile(p)}
-              >
-                <span className="filemark">+</span> {p}
-              </li>
-            ))}
-            {fileList.removed.map((p) => (
-              <li
-                key={`r:${p}`}
-                className={`filerow removed${selectedFile === p ? " active" : ""}`}
-                onClick={() => openFile(p)}
-              >
-                <span className="filemark">−</span> {p}
-              </li>
-            ))}
+            {shownRows.map(({ path, kind, mark }) => {
+              const slash = path.lastIndexOf("/");
+              return (
+                <li
+                  key={`${kind}:${path}`}
+                  className={`filerow ${kind}${selectedFile === path ? " active" : ""}`}
+                  title={`${path} (${kind})`}
+                  onClick={() => openFile(path)}
+                >
+                  <span className="filemark">{mark}</span> {path.slice(slash + 1).replace(/\.java$/, "")}
+                  <span className="dim"> {path.slice(0, Math.max(0, slash))}</span>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -397,8 +406,8 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
           value={namespace}
           onChange={(val) => pick(onNamespace)(val as SourceNamespace)}
           options={[
-            { label: "Yarn", value: "yarn", disabled: !both.hasYarn },
             { label: "Mojmap", value: "mojmap", disabled: !both.hasMojmap },
+            { label: "Yarn", value: "yarn", disabled: !both.hasYarn },
           ]}
         />
         {from && to && from !== to && (
@@ -413,11 +422,11 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
         {diff && (
           <div className="compare-summary">
             {SUMMARY_ROWS.map((row) => (
-              <span key={row.label} className="summary-cell">
-                {row.label}: <b className="added">+{diff.summary[row.keys[0]]}</b>{" "}
-                <b className="removed">−{diff.summary[row.keys[1]]}</b>{" "}
-                <b className="renamed">~{diff.summary[row.keys[2]]}</b>
-                {diff.summary[row.keys[3]] > 0 && ` access ${diff.summary[row.keys[3]]}`}
+              <span key={row.label} className="summary-cell" title="added, removed, renamed, access changed">
+                {row.label}: <b className="added">+{diff.summary[row.keys[0]].toLocaleString()}</b>{" "}
+                <b className="removed">−{diff.summary[row.keys[1]].toLocaleString()}</b>{" "}
+                <b className="renamed">~{diff.summary[row.keys[2]].toLocaleString()}</b>
+                {diff.summary[row.keys[3]] > 0 && ` access ${diff.summary[row.keys[3]].toLocaleString()}`}
               </span>
             ))}
           </div>

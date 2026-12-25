@@ -22,8 +22,8 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   return ok;
 }
 
-/** A click-to-copy inline value. */
-export function Copyable({ text }: { text: string }) {
+/** A click-to-copy inline value. With `fromEnd`, a long value loses its start and keeps the name at its end. */
+export function Copyable({ text, fromEnd }: { text: string; fromEnd?: boolean }) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -34,8 +34,10 @@ export function Copyable({ text }: { text: string }) {
   };
 
   return (
-    <button type="button" className="copyable" title="Click to copy" onClick={copy}>
-      <span className="copyable-text">{text}</span>
+    <button type="button" className={`copyable${fromEnd ? " from-end" : ""}`} title={`${text}\nClick to copy`} onClick={copy}>
+      <span className="copyable-text">
+        <bdi dir="ltr">{text}</bdi>
+      </span>
       {copied && <span className="copyable-flag">copied</span>}
     </button>
   );

@@ -1,14 +1,8 @@
 import type { Reveal } from "../tabs";
 import type { ClassNames, SearchResultEntry, SourceNamespace } from "../types";
-import { NAMESPACES, namespaceValue, optimumNamespace, readableName } from "../util";
+import { NAMESPACES, namespaceValue, optimumNamespace, readableDescriptor, readableName } from "../util";
 import { useOpenClass } from "../openClass";
 import { Copyable } from "./Copyable";
-
-const TYPE_LABEL: Record<string, string> = {
-  class: "Class",
-  method: "Method",
-  field: "Field",
-};
 
 /** The class to open for a result: the class itself, or the owner of a method/field. */
 function ownerNames(entry: SearchResultEntry): ClassNames | null {
@@ -42,16 +36,19 @@ export function ResultRow({ entry }: { entry: SearchResultEntry }) {
   const bestValue = best ? namespaceValue(entry, best) : null;
   const heading = bestValue ? readableName(bestValue) : "(unknown)";
   const names = ownerNames(entry);
+  const descriptor = (best === "mojmap" ? entry.mojmapDescriptor : best === "yarn" ? entry.yarnDescriptor : null) ?? entry.intermediaryDescriptor;
 
   return (
     <div className="result">
       <div className="result-head">
-        <span className={`badge badge-${entry.type}`}>{TYPE_LABEL[entry.type] ?? entry.type}</span>
+        <span className={`badge badge-${entry.type}`} title={entry.type}>
+          {entry.type[0]}
+        </span>
         {names ? (
           <button
             type="button"
             className="result-name result-open"
-            title="Open class source"
+            title={`Open the source: ${bestValue}`}
             onClick={() => openClass({ names, reveal: revealOf(entry, names) })}
           >
             {heading}
@@ -59,18 +56,23 @@ export function ResultRow({ entry }: { entry: SearchResultEntry }) {
         ) : (
           <span className="result-name">{heading}</span>
         )}
-        {entry.intermediaryDescriptor && <span className="result-desc">{entry.intermediaryDescriptor}</span>}
+        {descriptor && (
+          <span className="result-desc" title={descriptor}>
+            {readableDescriptor(descriptor)}
+          </span>
+        )}
       </div>
       <table className="ns-table">
         <tbody>
           {NAMESPACES.map(({ id, label }) => {
             const value = namespaceValue(entry, id);
-            if (!value) return null;
+            // A version without obfuscation repeats a name that stands above already.
+            if (!value || (id === "obfuscated" && value === entry.mojmap)) return null;
             return (
               <tr key={id}>
                 <td className="ns-label">{label}</td>
                 <td className="ns-value">
-                  <Copyable text={value} />
+                  <Copyable text={value} fromEnd />
                 </td>
               </tr>
             );

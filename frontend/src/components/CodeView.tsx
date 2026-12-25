@@ -36,6 +36,12 @@ const allVersions = () => (versionsOnce ??= fetchVersions());
  */
 let blameDefault = false;
 
+/** The views of the whole class. The context menu of the editor opens them for one member too. */
+const CLASS_VIEWS: { kind: ViewKind; label: string; title: string }[] = [
+  { kind: "references", label: "References", title: "Who uses this class" },
+  { kind: "hierarchy", label: "Hierarchy", title: "The supertypes and the subtypes" },
+  { kind: "history", label: "History", title: "The names of this class in every version" },
+];
 
 const EDITOR_OPTIONS = {
   readOnly: true,
@@ -283,8 +289,8 @@ export function CodeView({ tab, active, onChange }: Props) {
             value={namespace}
             onChange={(val) => onChange(tab.key, { namespace: val as SourceNamespace })}
             options={[
-              { label: "Yarn", value: "yarn", disabled: !hasYarn },
               { label: "Mojmap", value: "mojmap", disabled: !hasMojmap },
+              { label: "Yarn", value: "yarn", disabled: !hasYarn },
             ]}
           />
           <Segmented
@@ -300,6 +306,7 @@ export function CodeView({ tab, active, onChange }: Props) {
             size="small"
             type={blameOn ? "primary" : "default"}
             disabled={mode !== "source"}
+            title="The version that last changed each line"
             loading={blameOn && mode === "source" && !blame && !blameError}
             onClick={() => {
               blameDefault = !blameOn;
@@ -308,6 +315,17 @@ export function CodeView({ tab, active, onChange }: Props) {
           >
             Blame
           </Button>
+          {CLASS_VIEWS.map(({ kind, label, title }) => (
+            <Button
+              key={kind}
+              size="small"
+              title={`${title}. Right-click a name in the source for the same about that name.`}
+              disabled={!className}
+              onClick={() => className && openView({ kind, target: { className }, version: tab.version, namespace })}
+            >
+              {label}
+            </Button>
+          ))}
           {blameError && <span className="hint error">{blameError}</span>}
         </div>
       </div>
