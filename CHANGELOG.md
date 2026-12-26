@@ -3,272 +3,158 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+From 13.9 on, an update needs manual steps only when its section has the part "Upgrading".
+
 ## [16.7]
 
-The index is the same, so no reindex is needed.
-
 ### Added
-- `POST /api/v1/feedback` stores a wish or a bug report: `{feature, reason, explanation, example}`. The entries go to
-  `feedback.jsonl` beside the request log. One client can send 5 an hour, and all clients together 100 a day.
-- The skill tells an agent to look back after the work, and to send what was missing when the user agrees.
+- `POST /api/v1/feedback` stores a wish or a bug report in a file on the server. The skill tells an agent to
+  send one after the work, when the user agrees.
 
 ## [16.6]
 
-The format of the index is the same. The sources need a new build with GitCraft from `21w11a` on, see below.
-
 ### Changed
-- The sources name the constants, from `21w11a` on: `Block.UPDATE_ALL` in the place of `3`. The names come from the
-  unpick definitions of Yarn, for Mojmap too. Where Yarn has no definition, the number stays. A comparison over the
-  border at `21w11a`, `/history/source` and the blame show the change from numbers to names.
-- The container builds the Mojmap sources of a new version two times: at once, and again with the names when Yarn
-  for this version is published.
+- The sources name the constants from `21w11a` on, for example `Block.UPDATE_ALL` instead of `3`. The names come
+  from Yarn, for Mojmap too. A comparison over the border at `21w11a` shows the change from numbers to names.
+- The container builds the Mojmap sources of a new version again when Yarn for this version is published.
 
-### Upgrade
-- The container builds only the versions that come out after the update. For the older ones, run GitCraft with the
-  presets and `--no-repo --only-version=<versions>` in another store. Then move the new jars of `decompiled/` into
-  the store of the container, and write the versions into `state/mojmap.stale` and `state/yarn.stale`, one on each
-  line. The files with the versions must be older than the jars. The next cycle does the rest.
+### Upgrading
+- The container builds only the versions that come out after the update. To get the names in the older versions,
+  run GitCraft with the presets and `--no-repo --only-version=<versions>` in another store. Then move the new jars
+  of `decompiled/` into the store of the container, and write the versions into `state/mojmap.stale` and
+  `state/yarn.stale`, one on each line. The files with the versions must be older than the jars. The next cycle
+  does the rest.
 
 ## [16.5]
 
-The index is the same, so no reindex is needed.
-
 ### Fixed
-- `/history/source` finds the file of a renamed class in a version without intermediary names. Before, the class
-  was "removed" in `1.16_combat-1` and "added" again in `1.16_combat-3`.
+- `/history/source` finds the file of a renamed class in a version without intermediary names.
 
 ## [16.4]
-
-The index is the same, so no reindex is needed.
 
 ### Added
 - `/overrides/{version}/{className}` gives the methods that each method of a class overrides and the methods that
   override it.
 - `overrides=true` on `/references` adds the calls of every method that a target overrides or that overrides it.
-- `/history/source` lists the versions with another source file of a class, each with the version before it.
+- `/history/source` lists the versions that changed the source file of a class.
 - `lines=true` on `/diff/files` counts the added and the removed lines of each changed file.
-- The explorer, source view: arrows next to the methods that override another one or that have an override, a list
-  of the methods and the fields (Ctrl+F12), and the type and the class of a name under the pointer. A number under
-  the pointer shows its hexadecimal form and its color.
-- The explorer, Compare: the next and the previous change over the borders of the files (F7, Shift+F7), the changed
-  lines of each file, a view in one column, and buttons for the last releases and the last snapshots.
-- The explorer, History: the versions that changed the source of the class. A row opens the comparison.
-
-### Changed
-- A file in Compare opens at its first change.
+- The explorer has arrows between a method and its overrides, a list of the members (Ctrl+F12), the type of a name
+  under the pointer, and keys for the next and the previous change (F7, Shift+F7). History lists the versions that
+  changed the source of a class.
 
 ## [16.3]
 
-The API and the indexes are the same, so no reindex is needed.
-
 ### Added
-- `serve` writes one line for each request into a file for each day: the time, the milliseconds, the status, the
-  endpoint, the URL with the parameters, and the start of the body. `MAPPINGLENS_REQUEST_LOG` names the folder,
-  and an empty value writes no files. In the container the folder is `/data/requests`.
-- `/opt/top-requests.sh` in the container shows the endpoints by their total time, the slowest requests and the
-  most frequent ones.
-
-### Changed
-- The log of the server has the parameters of each request too, and it leaves out the health check.
+- `serve` writes a log of the requests, one file for each day. `MAPPINGLENS_REQUEST_LOG` names the folder.
+- `/opt/top-requests.sh` in the container shows the slowest and the most frequent requests.
 
 ## [16.2]
 
-The API and the indexes are the same, so no reindex is needed.
+### Changed
+- The image needs the commit `a78ba3b` of GitCraft or a later one.
 
 ### Fixed
 - A build of the image takes the last commit of GitCraft. Before, the build cache of Docker kept the old one.
 
-### Changed
-- The image holds the two intermediary repositories without a checkout, and the indexer reads the files out of
-  git. GitCraft needs the commit `a78ba3b` or a later one for this.
-
 ## [16.1]
 
-Only the explorer changed. The API and the indexes are the same, and the old links to the explorer still work.
-
-### Added
-- A start page with examples of a search and with the functions of the source view, which were hidden in the
-  context menu.
-- "/" and Ctrl+K go to the search from every page. The arrow keys walk through the results, and Enter opens
-  the first one.
-- Buttons for the references, the hierarchy and the history of the open class.
-- A filter over the list of the changed files in Compare.
-
 ### Changed
-- The header has one switch for the mappings, Compare and the resources. Compare takes the full width.
-- The controls of the sidebar take a third of the height that they took, so more results fit. The list of the
-  results scrolls below them. The numbers of a version are behind the "i" button.
-- A long name loses its start and not its end, so the name of the class or the member stays readable.
-- Results and references show the types of a method as `(Component, float): void`, not as a descriptor. The
-  descriptor is in the tooltip.
-- A release is compared with the release before it, and not with the last snapshot.
-- The list of 6,600 changed files needs a third of the time for its layout.
+- The explorer has a start page with examples, a search from every page ("/" and Ctrl+K), a filter over the changed
+  files in Compare, and more space for the results. The old links still work.
+- The explorer compares a release with the release before it, and not with the last snapshot.
 
 ## [16.0]
 
-No reindex is needed. The first `index` run rewrites the tables `decls` and `refs` in place, which takes about
-a minute for 555 versions, and the server answers meanwhile. After that run, a program before 16.0 cannot read
-the index. To go back, build the index again.
-
 ### Changed
-- The index of 555 versions takes 0.8 GB, where it took 1.9 GB. Most texts in `decls` and `refs` hold only
-  the differences to the text that the class had before.
-- `mappinglens-jars.db` takes 1.4 GB for 555 versions, where it took 4.1 GB. A changed class holds only the
-  differences too, and the official classes lie there with their intermediary names. The answers are the same.
-- The index of the resources is a tenth smaller, because four indexes that no query used are gone.
+- The index and the packs take less than half of the space. The answers are the same.
 
 ### Upgrading
 - Delete `mappinglens-jars.db` before the first run when 15.0 or 15.1 made it. The new program cannot read the old
   pack. Do this only when the artifact store still holds its files.
+- The first `index` run rewrites the index in place, and the server answers meanwhile. After that run, a program
+  before 16.0 cannot read the index. To go back, build the index again.
 
 ## [15.1]
 
-The indexes are the same, so no reindex is needed.
+### Changed
+- The explorer loads faster. Compare opens with the list of the changed files, and the patch of all files loads
+  after a click on "Whole patch".
+- A new resource index needs no restart of the server.
 
 ### Fixed
-- One `/references` call about many common classes over all versions filled the memory and stopped the
-  server. A call that finds more than 500,000 references for each GB of memory now gets a 400.
-- A 404 for an unknown path under `/api/v1` told the browser to keep the answer for an hour.
-- The `ETag` of a resource file had no quotes.
-
-### Changed
-- The explorer loads 280 KB before the first page shows, where it loaded 1.5 MB. The editor loads after that.
-- Compare opens with the list of the changed files. The patch of all files is up to 40 MB, so the patch loads
-  after a click on "Whole patch". The lists of the changed symbols load when their tab opens.
-- After a refresh, a tab of the explorer loads when it first comes to the front.
-- nginx sends answers that are 14 % to 22 % smaller, and browsers keep the files of the explorer.
-- The server loads the compiler, the words of the names and the resource index right after the start. The first
-  requests took up to 0.4 s because of that work, and they now take about 0.05 s.
-- `/diff/patch?function=` reads only the files that can declare the function. Common names take half the CPU time.
-- `index-resources` takes about a third of the time.
-- A new resource index needs no restart of the server.
-- The image has no checkouts of yarn, because the container needs only the refs of the two repositories.
+- A `/references` call that finds too many references gets a 400. Before, such a call could stop the server.
+- A browser does not cache the 404 for an unknown path under `/api/v1` any more.
+- The `ETag` of a resource file has quotes.
 
 ## [15.0]
 
-The indexes are the same, so no reindex is needed. Nothing changes until `KEEP_FILES_DAYS` is set.
-
 ### Added
-- The `pack` command copies what the program reads out of the artifact store into two files beside the
-  index: `mappinglens-jars.db` and `mappinglens-mappings.db`. The packs hold equal files of different
-  versions one time. The server and the indexer read a file from the packs when the store does not hold it.
-  The answers are the same.
-- `pack -delete-after=<days>` deletes the files of the store that are older than that. A file goes away
-  only after `pack` read its copy back and found no difference.
+- The `pack` command copies what the program reads out of the artifact store into two small files beside the index.
+  `pack -delete-after=<days>` then deletes the older files of the store. The answers are the same.
 - The container does both when `KEEP_FILES_DAYS` is set. The default keeps every file and makes no packs.
 
 ### Changed
-- When a version gets a new yarn build, GitCraft builds that version alone. Before, GitCraft built and
-  committed every later version again. The commits of the yarn repository get the same ids as before.
-- The container puts the clone of mcmeta into one git pack after an update. The clone shrinks from 3.6 GB
-  to 2.2 GB.
+- When a version gets a new yarn build, GitCraft builds that version alone.
 
 ## [14.3]
 
-An update of the image builds the resource index again, so no step is needed.
-
 ### Fixed
-- `index-resources` read the known versions from the `mappinglens.db` of 13.x. A version that came after
-  the update to 14.0 got no `versionId` in `/resources/versions`. Without the old file, no version got one.
+- `/resources/versions` has the `versionId` of a version that came after the update to 14.0.
 
 ## [14.2]
 
-The indexes are the same, so no reindex is needed.
+### Added
+- `cache.open-jars` (`CACHE_OPEN_JARS`) limits the number of the jars whose lists of files stay in memory.
 
 ### Changed
-- `/resources/tree` and `/resources/diff` answer about 5 times as fast, because the server keeps the
-  list of the files in memory. The list takes about 30 MB.
-- `/source`, `/bytecode`, `/bodyhash`, `/validate` and `/search/source` need half of the CPU time. The
-  server keeps the entry lists of the last jars, so a request does not read the list of a jar again.
-  `cache.open-jars` (`CACHE_OPEN_JARS`) limits the number of the lists.
+- `/resources/tree`, `/resources/diff`, `/source`, `/bytecode`, `/bodyhash`, `/validate` and `/search/source` are
+  faster.
 
 ## [14.1]
 
-The index is the same as in 14.0, so no reindex is needed.
-
 ### Changed
-- `/tokens` resolves the names with the compiler of the JDK instead of JavaParser. The largest classes
-  answer about 10 times as fast: the slowest of the test took 0.07 seconds instead of 0.65. The answer has
-  tokens for names in lambdas, `switch` labels and record headers, which were missing before.
-- The descriptor of a token follows the compiler as well. `BlockState.setValue` takes a `Comparable`, where
-  the old answer had an `Object`.
-- `/diff/patch` of a package answers up to 4 times as fast, and many of them run at the same time. Before,
-  the whole server compared one pair of very different files at a time. The patch of a file with more
-  than 256 changed lines can pair other equal lines than before. The number of changed lines is the same.
-- `/diff` answers about twice as fast, because it skips the classes that two versions have in common.
-- A mixed load of 32 clients on a desktop computer got 900 answers a second instead of 600.
-- `cache.class-jars` (`CACHE_CLASS_JARS`) replaces `cache.symbol-solvers` (`CACHE_SYMBOL_SOLVERS`).
-- The server needs a JDK. A JRE has no compiler. The container image has a JDK.
+- `/tokens` resolves the names with the Java compiler. The answer is faster, and it has tokens for names in lambdas,
+  `switch` labels and record headers. A descriptor can differ from the one of the old answer.
+- `/diff` and `/diff/patch` are faster. The patch of a file with many changes can pair other equal lines than before.
 
 ### Fixed
 - `ignoreWhitespace` of `/diff/patch` had no effect on two files with little in common.
 
+### Upgrading
+- The server needs a JDK, because a JRE has no compiler. The container image has a JDK.
+- `cache.class-jars` (`CACHE_CLASS_JARS`) replaces `cache.symbol-solvers` (`CACHE_SYMBOL_SOLVERS`).
+
 ## [14.0]
 
-The index has a new format in one new file, `mappinglens-index.db`. The first `index` run builds the file
-from all versions, and the container starts that run after the update. The run took 7 minutes for 555
-versions on one server. The container answers after the end of the run.
-
-The run does not change the files of 13.x, so a return to 13.10 needs no reindex. When the new server
-answers, delete `mappinglens.db`, `mappinglens-search.db`, `mappinglens-sources.db`,
-`mappinglens-refs.db` and `mappinglens-decl.db`. `mappinglens-resources.db` stays in use.
-
 ### Changed
-- The index of 555 versions takes 1.9 GB instead of 50 GB. Each content is stored one time, because two
-  versions share nearly all of their classes.
-- Most endpoints answer 2 to 10 times as fast. On one server with 555 versions, a `/diff` with
-  `limit=5000` took 0.1 seconds instead of 1.1, and the `/history` of a member 24 milliseconds instead of
-  283. A mixed load of 32 clients on a desktop computer got 600 answers a second instead of 183.
-- `SERVE_MEMORY` sets the heap of the server in the container. The default is `8g`, and `1g` is enough
-  for all versions. The entry limits of the caches follow the heap. `SERVE_JAVA_OPTS` still works, and an
-  `-Xmx` in it wins.
-- The JSON answers have no line breaks and no indentation. The fields and the values are the same.
-- `/hierarchy` lists the subtypes of a class in the order of their names. Before, the order was that of
-  the files in the jar.
-- `/health` answers from memory.
+- The index has a new format in one file, `mappinglens-index.db`, which is much smaller. Most endpoints are faster.
+- `SERVE_MEMORY` sets the heap of the server in the container. The default is `8g`, and `1g` is enough for all
+  versions. An `-Xmx` in `SERVE_JAVA_OPTS` wins.
+- The JSON answers have no line breaks and no indentation.
+- `/hierarchy` lists the subtypes of a class in the order of their names.
 
-### Removed
-- `dev/migrate-intermediary-flag.sql` and `dev/migrate-version-counts.sql`, which changed tables that the
-  index does not have any more.
+### Upgrading
+- The first `index` run builds the new file from all versions. The container starts this run after the update, and
+  answers after the end of the run.
+- The run does not change the files of 13.x, so a return to 13.10 needs no reindex. When the new server answers,
+  delete `mappinglens.db`, `mappinglens-search.db`, `mappinglens-sources.db`, `mappinglens-refs.db` and
+  `mappinglens-decl.db`. `mappinglens-resources.db` stays in use.
 
 ## [13.10]
 
-The index is the same, so no reindex is needed.
-
 ### Fixed
-- `/tokens` does not lose identifiers after a garbage collection. Before, a call of an overloaded
-  method with an enum or an interface among its parameters could stay without a token, and the cache
-  kept that answer.
-- `/tokens` has no token for a member that an anonymous class declares. Before, `className` held a made-up
-  name with a random part, such as `ServerPlayer$Anonymous-0c338ec9-096b-4033-9f26-10e3defe0219`.
-- `totalFiles` of `/search/source` without `version` leaves out the files that only an `_unobfuscated`
-  variant holds. The results never listed those files, so a page could be shorter than `limit`.
+- `/tokens` does not lose identifiers any more, and it has no token for a member that an anonymous class declares.
+- `totalFiles` of `/search/source` leaves out the files that only an `_unobfuscated` variant holds.
 
 ## [13.9]
 
-The index format is the same, so no reindex is needed. The first `index` run replaces four indexes of
-the class table, which took 15 seconds for 555 versions on a desktop computer. The container starts that
-run after the update.
-
 ### Changed
-- `index` is about 3.5 times as fast. Ten versions took 20 seconds instead of 73. The command reads the
-  files of the next versions on four threads. It writes the rows, the names and the sources at the same
-  time.
-- `/diff` and `/diff/files` answer 2 to 7 times as fast. A diff of `25w45a_unobfuscated` against 26.2
-  took 0.5 seconds instead of 2.9.
-- The first `/tokens` answer of a large class is up to 10 times as fast. `Zombie` in 1.21.10 took 0.24
-  seconds instead of 2.3, and `VanillaBlockLoot` 8 seconds instead of 17.
-- `/exists`, `/validate` and `/bodyhash` read the versions of a range at the same time.
-- The classes in the lists of `/diff` have a defined order: the intermediary name, or the order of the
-  index for a pair without intermediary names. Before, the order depended on the query plan of SQLite.
+- `index`, `/diff`, `/diff/files`, `/tokens`, `/exists`, `/validate` and `/bodyhash` are faster.
+- The classes in the lists of `/diff` have a defined order.
 
 ### Fixed
-- `/search/source` compared every matching text with every version. In a test with 555 versions, a
-  common phrase took 24 seconds, and now takes 0.03 seconds.
-- A slow request does not hold back other requests. Before, a few threads served all connections, and
-  one source search could stop the answers of the whole server.
-- The explorer scrolls to the line of a source search result. Before, the sticky lines at the top of the
-  editor could cover that line.
+- `/search/source` finds a common phrase without a long wait, and a slow request does not hold back other requests.
+- The explorer scrolls to the line of a source search result.
 
 ## [13.8]
 

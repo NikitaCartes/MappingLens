@@ -37,9 +37,7 @@ anchors and `fabric.mod.json` constraints are out of scope.
 
 ## General Workflow
 
-1. When the user gives no version and the exact version matters, pick the latest indexed
-   release without dumping the whole list: `GET /api/v1/versions/latest`, or
-   `GET /api/v1/versions?releasesOnly=true&idPrefix={prefix}` to narrow first. Ask instead
+1. When the user gives no version, take the latest release from `GET /api/v1/versions/latest`. Ask instead
    when the ambiguity would change the answer.
 2. Prefer `/api/v1/search` when the namespace, type, owner class or exact name is uncertain. Prefer
    `/api/v1/translate` when both namespaces are known.
@@ -49,8 +47,8 @@ anchors and `fabric.mod.json` constraints are out of scope.
    when source is missing or instruction-level detail is required.
 5. URL-encode query parameters and slash-containing path values. Keep JVM-style slash-separated
    class names unless the calling tool requires escaping.
-6. Treat every endpoint as read-only, except `/feedback`. Do not assume every Minecraft version or
-   namespace is indexed. Handle `404` and empty results explicitly.
+6. Do not assume that every Minecraft version or namespace is indexed. Handle `404` and empty results
+   explicitly.
 7. When the work is done, go through [Feedback](#feedback).
 
 ## Recipe: update a mod to a new version
@@ -78,35 +76,28 @@ Three traps, all detailed in `reference/endpoints.md`:
 
 All paths take the `/api/v1` prefix unless noted.
 
-- **Names**: `/search`, `/search/source` (text in the decompiled sources), `/translate`, `POST /translate/{version}` (up to 2000 keys),
-  `/classes/{version}`.
+- **Names**: `/search`, `/search/source` (text in the decompiled sources), `/translate`,
+  `POST /translate/{version}` (a batch of keys), `/classes/{version}`.
 - **Across versions**: `/history` (one key, every version, as spans), `/history/source` (the versions
-  that changed the source file of a class), `/diff` (mapping elements),
-  `/diff/files`, `/diff/patch` (real source patch), `/diff/references` (call sites), `/bodyhash`
-  (did a body change), `/blame/{version}/{className}` (which version last touched each line).
-- **One version**: `/compare/{version}/{className}` (Yarn and Mojmap member by member), `/source`,
-  `/bytecode`, `/tokens`, `/hierarchy`, `/overrides` (what each method overrides and what overrides it),
-  `/references/{version}`, `POST /exists/{version}`.
-- **Mixins**: `POST /validate` over a range, `POST /exists/{version}` for one version, `/references`
-  and `/diff/references` for the `@At(target = ...)` half.
+  that changed the source file of a class), `/diff` (mapping elements), `/diff/files`, `/diff/patch`
+  (source patch), `/diff/references` (call sites), `/bodyhash` (did a body change),
+  `/blame/{version}/{className}` (which version last touched each line).
+- **One version**, all with `/{version}/{className}`: `/compare` (Yarn and Mojmap member by member),
+  `/source`, `/bytecode`, `/tokens`, `/hierarchy`, `/overrides` (what each method overrides and what
+  overrides it).
+- **Mixins**: `POST /validate` over a range, `POST /exists/{version}` for one version,
+  `/references/{version}` and `/diff/references` for the `@At(target = ...)` half.
 - **Resources**: `/resources/versions`, `/tree`, `/file`, `/diff`, `/history`, `/search`.
-- **Meta**: `/versions`, `/versions/{version}` (single-version counts for a deployment probe), and
-  `GET /health` (program version, indexed versions, latest release, last index run; not rate-limited), `/openapi.yaml`,
-  `/openapi.json`, `/docs`. Probe features via `/resources/versions`
-  (`404 resources_disabled` when disabled).
+- **Meta**: `/versions`, `/versions/{version}`, and without the prefix `/health`, `/openapi.yaml`,
+  `/openapi.json`, `/docs`.
 - **Feedback**: `POST /feedback` (a wish or a bug, see [Feedback](#feedback)).
 
-The resource endpoints are optional and answer `404 resources_disabled` on a deployment that carries
-no mcmeta clone. Their version ids are mcmeta's own (`26.3-snapshot-9`), and a MappingLens version id
-is accepted as well, so `/api/v1/resources/versions` is the list to check first.
+The resource endpoints answer `404 resources_disabled` on a deployment without an mcmeta clone.
 
 ## Rate limits and caching
 
-`/api/v1` is rate-limited to 200 requests per 60 seconds for each client; exceeding it returns `429`.
-
-Successful `GET` responses are served with `Cache-Control: public, max-age=3600`, so reuse results
-across a session rather than refetching. An indexer run adds versions and changes the names of a
-version whose yarn build is new. `/resources/file` is the exception at a month.
+`/api/v1` takes 200 requests per 60 seconds from each client, then it answers `429`. Reuse results across a
+session rather than refetching.
 
 ## Response Handling
 
@@ -114,8 +105,7 @@ version whose yarn build is new. `/resources/file` is the exception at a month.
 - `400`: check parameter names, enum values and URL encoding.
 - `404`: the version, class, mapping entry, source or bytecode may not be indexed. Try search first,
   or report that there is no indexed match.
-- `422` (`/compare`, `/diff/files`, `/diff/patch`, `/search/source`): the requested namespace is unavailable for one of
-  the versions. Check `GET /api/v1/versions`.
+- `422`: the requested namespace is unavailable for one of the versions. Check `GET /api/v1/versions`.
 - Empty results: an empty array can mean the query was not resolvable rather than that the answer is
   empty. `/references` marks that with `resolved: false` and `/exists` with `candidates[]`. Check
   those before reporting a negative, then broaden with `namespace=all`, `type=all`, or by dropping
@@ -138,18 +128,15 @@ version whose yarn build is new. `/resources/file` is the exception at a month.
 
 ## Feedback
 
-After the work, look back at the requests to MappingLens. Which function was missing? Which answer was
-wrong? Which question took many requests? When there is nothing to report, skip this section.
+After the work, look back at the requests to MappingLens: a missing function, a wrong answer, or a question that
+took many requests. When there is nothing to report, skip this section.
 
-1. Write one entry for each wish or bug, with these four fields:
-   - `feature`: the missing function, or the bug.
-   - `reason`: the task that needs it, and what the task costs without it.
-   - `explanation`: how it works, with the parameters and the special cases. For a bug, the request that
-     was sent and what is wrong in its answer.
-   - `example`: the answer as it should look, as JSON with real data.
+1. Write one entry for each wish or bug, in the form below. For a bug, `explanation` holds the request and what
+   is wrong in its answer. `example` is the answer as it should look, with real data.
 2. Leave out the project of the user: no names, no paths, no code.
 3. Show the entries to the user and ask whether to send them. **Without a yes, send nothing.**
-4. Send each entry on its own to `POST /api/v1/feedback`. The answer `204` means that the server has it.
+4. Send each entry on its own to `POST /api/v1/feedback`. The answer `204` means that the server has it. After a
+   `429`, do not try again, and tell the user which entries were not sent.
 
 ```json
 {
@@ -167,6 +154,3 @@ wrong? Which question took many requests? When there is nothing to report, skip 
   }
 }
 ```
-
-One client can send 5 entries an hour, each with up to 20,000 characters. After a `429`, do not try again.
-Tell the user which entries were not sent.

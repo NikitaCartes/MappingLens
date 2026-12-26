@@ -46,5 +46,5 @@ MAPPINGLENS_MCMETA_REPO=data/mcmeta ./gradlew run --args="index-resources"
 
 ## Documentation
 
-- [SERVICE.md](SERVICE.md) ([RU](SERVICE.ru.md)): full API reference, configuration, and Docker details.
+- [SERVICE.md](SERVICE.md) ([RU](SERVICE.ru.md)): API overview, configuration, and Docker details.
 - [CHANGELOG.md](CHANGELOG.md): version history.
