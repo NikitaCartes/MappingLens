@@ -3,6 +3,14 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [16.5]
+
+The index is the same, so no reindex is needed.
+
+### Fixed
+- `/history/source` finds the file of a renamed class in a version without intermediary names. Before, the class
+  was "removed" in `1.16_combat-1` and "added" again in `1.16_combat-3`.
+
 ## [16.4]
 
 The index is the same, so no reindex is needed.

@@ -174,9 +174,11 @@ class HistoryService(private val file: IndexFile, private val jars: JarContents)
                 val id = strings.find(path)
                 if (id <= 0) emptyList() else index.textPaths.indices.filter { index.textPaths[it] == id }
             }
-            val files = compared.map { version ->
-                val path = ownerName(owners, version)?.let { "${it.substringBefore('$')}.java" }
-                path?.let { texts(it).firstOrNull { text -> index.holds(version, kind, text) } }?.let { path to it }
+            val paths = compared.map { version -> ownerName(owners, version)?.let { "${it.substringBefore('$')}.java" } }
+            val files = compared.mapIndexed { at, version ->
+                // Without intermediary nothing links a version to a renamed class. The file then has one of the other names.
+                val candidates = if (paths[at] == null && !version.hasIntermediary) paths.filterNotNull().distinct() else listOfNotNull(paths[at])
+                candidates.firstNotNullOfOrNull { path -> texts(path).firstOrNull { index.holds(version, kind, it) }?.let { path to it } }
             }
             val changes = compared.indices.mapNotNull { at ->
                 val before = files.getOrNull(at - 1)
