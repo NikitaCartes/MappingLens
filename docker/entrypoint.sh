@@ -5,7 +5,8 @@
 # One cycle:
 #   1. Update the two intermediary repositories.
 #   2. New Minecraft version -> build mojmap, without waiting for yarn.
-#   3. Yarn missing or older than the published build -> build yarn.
+#   3. Yarn missing or older than the published build -> build yarn. Then give the names of the constants
+#      to the mojmap sources that were built before yarn was published.
 #   4. Index what the artifact store gained or changed since the last successful index. An update of
 #      the image counts as a change, because a new indexer can read more from the same files.
 #   5. Restart serve if the main index changed.
@@ -334,42 +335,47 @@ check_minecraft() {
 	fi
 }
 
-# Builds new yarn for versions that the yarn repository already holds. GitCraft would build and commit
-# every later version again, from files that the store does not keep. So GitCraft builds the files of
-# these versions alone, and recommit.sh writes them into the repository. The list stays on the disk until
-# the commits are written, so a stop of the container between the two loses nothing.
-rebuild_yarn() {
-	printf '%s\n' "$1" | grep -v ' ' > "$STATE/yarn.stale"
-	stale_list=$(paste -sd, "$STATE/yarn.stale")
-	run_gitcraft yarn --no-repo --only-version="$stale_list" --refresh-only-version="$stale_list"
-	recommit_yarn
+# rebuild <mapping> <versions>: builds versions that the repository of the mapping already holds. GitCraft
+# would build and commit every later version again, from files that the store does not keep. So GitCraft
+# builds the files of these versions alone, and recommit.sh writes them into the repository. The list stays
+# on the disk until the commits are written, so a stop of the container between the two loses nothing.
+rebuild() {
+	printf '%s\n' "$2" | grep -v ' ' > "$STATE/$1.stale"
+	stale_list=$(paste -sd, "$STATE/$1.stale")
+	run_gitcraft "$1" --no-repo --only-version="$stale_list" --refresh-only-version="$stale_list"
+	recommit "$1"
 }
 
-recommit_yarn() {
-	[ -f "$STATE/yarn.stale" ] || return
+recommit() {
+	[ -f "$STATE/$1.stale" ] || return
+	case "$1" in yarn) repo=$MAPPINGLENS_YARN_REPO ;; *) repo=$MAPPINGLENS_MOJMAP_REPO ;; esac
 	rm -rf /tmp/recommit
 	mkdir /tmp/recommit
 	while read -r version; do
 		# A version that GitCraft failed to build has no jar that is newer than the list.
-		source_jar=$(find "$MAPPINGLENS_ARTIFACT_STORE/decompiled/$version" -name 'merged-map_yarn*.jar' -newer "$STATE/yarn.stale" 2>/dev/null)
-		[ -n "$source_jar" ] || { log "no new yarn sources for $version"; continue; }
+		source_jar=$(find "$MAPPINGLENS_ARTIFACT_STORE/decompiled/$version" -name "merged-map_$1*.jar" -newer "$STATE/$1.stale" 2>/dev/null)
+		[ -n "$source_jar" ] || { log "no new $1 sources for $version"; continue; }
 		mkdir -p "/tmp/recommit/$version/minecraft/src"
 		(cd "/tmp/recommit/$version/minecraft/src" && jar xf "$source_jar") || {
 			log "cannot read $source_jar"
-			rm -rf "/tmp/recommit/$version"
+			rm -rf "/tmp/recommit/$version" "$source_jar"
+			continue
 		}
-	done < "$STATE/yarn.stale"
-	if /opt/recommit.sh "$MAPPINGLENS_YARN_REPO" /tmp/recommit; then
-		rm "$STATE/yarn.stale"
+		# A jar without the names of the constants has another name than a jar with them. The program reads
+		# the first jar of a version, so the old one goes away.
+		find "$MAPPINGLENS_ARTIFACT_STORE/decompiled/$version" -name "merged-map_$1*.jar" ! -newer "$STATE/$1.stale" -delete
+	done < "$STATE/$1.stale"
+	if /opt/recommit.sh "$repo" /tmp/recommit; then
+		rm "$STATE/$1.stale"
 	else
-		log "the new yarn sources are not in the repository, retrying next cycle"
+		log "the new $1 sources are not in the repository, retrying next cycle"
 	fi
 	rm -rf /tmp/recommit
 }
 
 check_yarn() {
 	has_mapping yarn || return
-	recommit_yarn
+	recommit yarn
 	yarn_upstream > /tmp/yarn.upstream
 	if [ ! -s /tmp/yarn.upstream ]; then
 		log "yarn metadata unavailable"
@@ -412,12 +418,32 @@ check_yarn() {
 	fi
 
 	log "yarn to build: $(printf '%s' "$pending" | paste -sd' ' -)"
-	printf '%s' "$stale" | grep -qv ' ' && rebuild_yarn "$stale"
+	printf '%s' "$stale" | grep -qv ' ' && rebuild yarn "$stale"
 	[ -n "$missing" ] && run_gitcraft yarn
 	printf '%s\n' "$pending" > "$STATE/yarn.pending"
 	printf '%s\n' "$fingerprint" > "$STATE/checkouts"
 	# What the run produced is not read here. A version whose mappings are still unpublished writes
 	# no file, and sync_index indexes the files that appeared, whichever versions those are.
+}
+
+# The names of the constants come from yarn, and mojmap is built before yarn is published. GitCraft writes
+# un_yarn into the name of a jar with these names, and un_none into the name of a jar without them. So a
+# version with un_yarn for yarn alone gets its mojmap sources again.
+# ponytail: without yarn in MAPPINGS nothing shows that the names exist now, so the newest versions keep
+# the numbers. A read of the yarn metadata would lift this limit.
+check_constants() {
+	has_mapping mojmap || return
+	recommit mojmap
+	unnamed=$({
+		find "$MAPPINGLENS_ARTIFACT_STORE/decompiled" -name '*.jar'
+		cat "$PACKED"
+	} 2>/dev/null | sed -n 's/^.*\/decompiled\/\([^\/]*\)\/merged-map_\([a-z]*\)-un_\([a-z]*\)-.*$/\1\t\2 \3/p' | awk -F'\t' '
+		{ versions[$1]; jars[$1, $2] }
+		END { for (v in versions) if ((v, "yarn yarn") in jars && (v, "mojmap none") in jars && !((v, "mojmap yarn") in jars)) print v }
+	' | grep -v ' ' | sort)
+	[ -z "$unnamed" ] && return
+	log "mojmap to build with the names of the constants: $(printf '%s' "$unnamed" | paste -sd' ' -)"
+	rebuild mojmap "$unnamed"
 }
 
 cycle() {
@@ -427,6 +453,7 @@ cycle() {
 
 	check_minecraft
 	check_yarn
+	check_constants
 
 	store=unchanged
 	sync_index && store=changed

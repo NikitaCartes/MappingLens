@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "xyz.nikitacartes.mappinglens"
-version = "16.5"
+version = "16.6"
 
 application {
     mainClass.set("xyz.nikitacartes.mappinglens.ApplicationKt")

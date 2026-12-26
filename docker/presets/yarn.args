@@ -8,6 +8,9 @@
 --artifact-store-path=/data/artifact-store
 --override-repo-target=/data/repos/yarn
 --fabric-intermediary-repo=/opt/mappings/intermediary,/opt/mappings/relativity-intermediary
+# The names of the constants come from yarn. Without yarn for a version, the numbers stay in its sources.
+--unpick=yarn
+--fallback-unpick=none
 # MappingLens indexes mappings and source code, not game data.
 --no-assets
 --no-datapack

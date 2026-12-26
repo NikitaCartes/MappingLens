@@ -3,6 +3,23 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [16.6]
+
+The format of the index is the same. The sources need a new build with GitCraft from `21w11a` on, see below.
+
+### Changed
+- The sources name the constants, from `21w11a` on: `Block.UPDATE_ALL` in the place of `3`. The names come from the
+  unpick definitions of Yarn, for Mojmap too. Where Yarn has no definition, the number stays. A comparison over the
+  border at `21w11a`, `/history/source` and the blame show the change from numbers to names.
+- The container builds the Mojmap sources of a new version two times: at once, and again with the names when Yarn
+  for this version is published.
+
+### Upgrade
+- The container builds only the versions that come out after the update. For the older ones, run GitCraft with the
+  presets and `--no-repo --only-version=<versions>` in another store. Then move the new jars of `decompiled/` into
+  the store of the container, and write the versions into `state/mojmap.stale` and `state/yarn.stale`, one on each
+  line. The files with the versions must be older than the jars. The next cycle does the rest.
+
 ## [16.5]
 
 The index is the same, so no reindex is needed.

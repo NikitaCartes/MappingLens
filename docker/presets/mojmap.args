@@ -5,6 +5,11 @@
 --manifest-source=mojang
 --artifact-store-path=/data/artifact-store
 --override-repo-target=/data/repos/mojmap
+# The names of the constants come from yarn. Without yarn for a version, the numbers stay in its sources.
+--unpick=yarn
+--fallback-unpick=none
+# The names of yarn go through intermediary to the names of Mojang.
+--fabric-intermediary-repo=/opt/mappings/intermediary,/opt/mappings/relativity-intermediary
 # MappingLens indexes mappings and source code, not game data.
 --no-assets
 --no-datapack

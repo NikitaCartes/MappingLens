@@ -258,7 +258,9 @@ build context for both images is the project root, and volumes are declared in t
    everything missing from the store, which is also what fills an empty store.
 3. A published yarn build newer than the one in the store, or no yarn on disk, triggers the `yarn`
    preset. For a newer build, GitCraft builds the files of that version alone, and `docker/recommit.sh`
-   gives the new sources to its commit. The later commits keep their files.
+   gives the new sources to its commit. The later commits keep their files. The names of the constants
+   in the sources come from yarn, so the step then builds mojmap again for the versions that were built
+   before their yarn was published.
 4. Indexing, which is the only step that indexes, and which reads the store rather than a build's
    exit code. `state/store.files` holds the checksum of the program and the name and the size of every
    mapping file and jar. When the snapshot differs, a plain `index` reads the versions whose files
