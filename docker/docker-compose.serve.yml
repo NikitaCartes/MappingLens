@@ -11,7 +11,7 @@ services:
       - "8080:8080"
     environment:
       # The heap, at least 512m. More heap gives longer caches, because their entry limits follow it.
-      SERVE_MEMORY: 1g
+      SERVE_MEMORY: 2g
     volumes:
       # The exported folder. The server writes nothing.
       - /path/to/export:/data:ro

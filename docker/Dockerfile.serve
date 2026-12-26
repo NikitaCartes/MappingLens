@@ -29,7 +29,7 @@ ENV PATH=/opt/java/bin:$PATH \
     MAPPINGLENS_MOJMAP_REPO=/data/repos/mojmap \
     MAPPINGLENS_MCMETA_REPO=/data/mcmeta \
     PORT=8080 \
-    SERVE_MEMORY=1g \
+    SERVE_MEMORY=2g \
     SERVE_JAVA_OPTS=
 
 EXPOSE 8080
