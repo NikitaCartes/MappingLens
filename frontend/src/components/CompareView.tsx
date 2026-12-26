@@ -1,6 +1,7 @@
-import { useDeferredValue, useEffect, useMemo, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { DiffEditor, Editor } from "@monaco-editor/react";
-import { Button, Input, Segmented, Select, Spin, Tabs } from "antd";
+import type { editor as MonacoEditor } from "monaco-editor/esm/vs/editor/editor.api.js";
+import { Button, Checkbox, Input, Segmented, Select, Spin, Tabs } from "antd";
 import { fetchBytecode, fetchDiff, fetchDiffFiles, fetchPatch, fetchSource, patchDownloadUrl, ApiRequestError } from "../api";
 import type { DiffEntryItem, DiffResponse, FileDiffResponse, SourceNamespace, VersionInfo } from "../types";
 import { availableNamespace, messageOf, simpleClassName } from "../util";
@@ -32,6 +33,31 @@ const FIRST_ROWS = 500;
 
 /** The most rows that `/diff` lists of one kind. */
 const MAX_ROWS = 5000;
+
+const EDITOR_OPTIONS = {
+  readOnly: true,
+  domReadOnly: true,
+  minimap: { enabled: false },
+  automaticLayout: true,
+  fontSize: 13,
+  // The cursor goes from change to change, and the word under it is of no interest.
+  occurrencesHighlight: "off",
+} as const;
+
+/** The pairs that one button picks. `versions` are newest first. */
+function quickPairs(versions: VersionInfo[]) {
+  const releases = versions.filter((v) => v.releaseType === "release");
+  const snapshots = versions.filter((v) => v.releaseType !== "release");
+  return [
+    { label: "Last releases", from: releases[1], to: releases[0] },
+    { label: "Last snapshots", from: snapshots[1], to: snapshots[0] },
+    // The newest version is a release right after the release, and has no snapshot to compare with.
+    { label: "Release → snapshot", from: releases[0], to: versions[0] === snapshots[0] ? snapshots[0] : undefined },
+  ].flatMap(({ label, from, to }) => (from && to ? [{ label, from: from.id, to: to.id }] : []));
+}
+
+/** A diff in one column is a view preference, so it outlives the page. */
+let oneColumnDefault = false;
 
 function SymbolRow({ item }: { item: DiffEntryItem }) {
   const owner = item.owner && `${simpleClassName(item.owner)}.`;
@@ -171,7 +197,30 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
     return () => controller.abort();
   }, [from, to, namespace, symbolType, symbolLimit]);
 
-  const openFile = (path: string) => setSelectedFile(path);
+  const [oneColumn, setOneColumn] = useState(oneColumnDefault);
+
+  // The editor on screen, and the lines where its changes start.
+  const shown = useRef<{ editor: MonacoEditor.ICodeEditor; changes: () => number[] } | null>(null);
+  // A file opens at its first change, and at its last one when the search for a change goes backwards.
+  const edge = useRef<1 | -1>(1);
+
+  const reveal = (line: number) => {
+    const editor = shown.current!.editor;
+    editor.setPosition({ lineNumber: line, column: 1 });
+    editor.revealLineInCenter(line);
+    editor.focus();
+  };
+
+  const revealEdge = () => {
+    const line = shown.current?.changes().at(edge.current > 0 ? 0 : -1);
+    if (line) reveal(line);
+  };
+
+  const openFile = (path: string, at: 1 | -1 = 1) => {
+    edge.current = at;
+    shown.current = null;
+    setSelectedFile(path);
+  };
 
   // Another pair of versions has other files.
   const pick = <T,>(set: (value: T) => void) => (value: T) => {
@@ -249,12 +298,42 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
     if (!files) return [];
     const { modified, added, removed } = files.files;
     return [
-      ...modified.map((f) => ({ path: f.path, kind: "modified", mark: "~" })),
+      ...modified.map((f) => ({ ...f, kind: "modified", mark: "~" })),
       ...added.map((path) => ({ path, kind: "added", mark: "+" })),
       ...removed.map((path) => ({ path, kind: "removed", mark: "−" })),
-    ];
+    ] as { path: string; kind: string; mark: string; linesAdded?: number; linesRemoved?: number }[];
   }, [files]);
   const shownRows = needle ? fileRows.filter((row) => row.path.toLowerCase().includes(needle)) : fileRows;
+
+  // Goes to the next change in `direction`, and to the next file after the last one.
+  const goToChange = (direction: 1 | -1) => {
+    if (shown.current) {
+      const at = shown.current.editor.getPosition()?.lineNumber ?? 1;
+      const lines = shown.current.changes();
+      const line = direction > 0 ? lines.find((l) => l > at) : lines.filter((l) => l < at).at(-1);
+      if (line) return reveal(line);
+    }
+    const next = shownRows[shownRows.findIndex((row) => row.path === selectedFile) + direction];
+    if (next && !isWhole) openFile(next.path, direction);
+  };
+
+  // F7 as in the usual editors. Monaco has a command of its own on it, which stays in one file.
+  const goToChangeRef = useRef(goToChange);
+  goToChangeRef.current = goToChange;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "F7") return;
+      e.preventDefault();
+      e.stopPropagation();
+      goToChangeRef.current(e.shiftKey ? -1 : 1);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+
+  useEffect(() => {
+    document.querySelector(".compare-filelist .filerow.active")?.scrollIntoView({ block: "nearest" });
+  }, [selectedFile, files]);
 
   const filesTab = (
     <div className="compare-files">
@@ -280,7 +359,7 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
           <p className="hint">No changed source files (or source store unavailable).</p>
         ) : (
           <ul>
-            {shownRows.map(({ path, kind, mark }) => {
+            {shownRows.map(({ path, kind, mark, linesAdded, linesRemoved }) => {
               const slash = path.lastIndexOf("/");
               return (
                 <li
@@ -289,7 +368,12 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
                   title={`${path} (${kind})`}
                   onClick={() => openFile(path)}
                 >
-                  <span className="filemark">{mark}</span> {path.slice(slash + 1).replace(/\.java$/, "")}
+                  <span className="filemark">{mark}</span> {path.slice(slash + 1).replace(/\.java$/, "")}{" "}
+                  {linesAdded !== undefined && (
+                    <>
+                      <b className="added">+{linesAdded}</b> <b className="removed">−{linesRemoved}</b>
+                    </>
+                  )}
                   <span className="dim"> {path.slice(0, Math.max(0, slash))}</span>
                 </li>
               );
@@ -298,7 +382,7 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
         )}
       </div>
       <div className="compare-patch">
-        <div style={{ padding: "6px 8px" }}>
+        <div className="compare-controls">
           <Segmented
             size="small"
             value={isWhole ? "patch" : viewMode}
@@ -309,6 +393,23 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
               { label: "Bytecode", value: "bytecode", disabled: isWhole },
             ]}
           />
+          <Button size="small" disabled={!selectedFile} title="Previous change, also in the file before (Shift+F7)" onClick={() => goToChange(-1)}>
+            ↑
+          </Button>
+          <Button size="small" disabled={!shownRows.length} title="Next change, also in the file after (F7)" onClick={() => goToChange(1)}>
+            ↓
+          </Button>
+          {viewMode !== "patch" && !isWhole && (
+            <Checkbox
+              checked={oneColumn}
+              onChange={(e) => {
+                oneColumnDefault = e.target.checked;
+                setOneColumn(oneColumnDefault);
+              }}
+            >
+              One column
+            </Checkbox>
+          )}
         </div>
         {viewMode === "patch" || isWhole ? (
           patchStatus === "idle" ? (
@@ -325,7 +426,13 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
               language="diffpatch"
               path={`patch|${from}|${to}|${namespace}|${selectedFile}`}
               value={patch}
-              options={{ readOnly: true, domReadOnly: true, minimap: { enabled: false }, automaticLayout: true, fontSize: 13 }}
+              options={EDITOR_OPTIONS}
+              onMount={(editor) => {
+                const lines = editor.getModel()?.getLinesContent() ?? [];
+                const hunks = lines.flatMap((line, i) => (line.startsWith("@@") ? i + 1 : []));
+                shown.current = { editor, changes: () => hunks };
+                revealEdge();
+              }}
             />
           )
         ) : pairStatus === "idle" ? (
@@ -342,7 +449,28 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
             language={viewMode === "source" ? "java" : "bytecode"}
             original={sides.from}
             modified={sides.to}
-            options={{ readOnly: true, renderSideBySide: true, minimap: { enabled: false }, automaticLayout: true, fontSize: 13 }}
+            options={{ ...EDITOR_OPTIONS, renderSideBySide: !oneColumn, useInlineViewWhenSpaceIsLimited: false }}
+            // The wrapper would dispose the texts before the editor, which Monaco reports as an error.
+            keepCurrentOriginalModel
+            keepCurrentModifiedModel
+            onMount={(diff) => {
+              const texts = diff.getModel();
+              diff.onDidDispose(() =>
+                queueMicrotask(() => {
+                  texts?.original.dispose();
+                  texts?.modified.dispose();
+                }),
+              );
+              shown.current = {
+                editor: diff.getModifiedEditor(),
+                // Lines that only went away have no line of their own on the right side.
+                changes: () => (diff.getLineChanges() ?? []).map((c) => Math.max(1, c.modifiedStartLineNumber)),
+              };
+              const computed = diff.onDidUpdateDiff(() => {
+                computed.dispose();
+                revealEdge();
+              });
+            }}
           />
         )}
       </div>
@@ -401,6 +529,20 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
           onChange={pick(setTo)}
           optionFilterProp="label"
         />
+        {quickPairs(versions).map((quick) => (
+          <Button
+            key={quick.label}
+            size="small"
+            type={quick.from === from && quick.to === to ? "primary" : "default"}
+            title={`${quick.from} → ${quick.to}`}
+            onClick={() => {
+              pick(setFrom)(quick.from);
+              setTo(quick.to);
+            }}
+          >
+            {quick.label}
+          </Button>
+        ))}
         <Segmented
           size="small"
           value={namespace}

@@ -342,6 +342,14 @@ paths:
             Maximum files included when `format=patch`. The default is above the number of source
             files in a version, so the patch holds every changed file.
         - in: query
+          name: lines
+          schema:
+            type: boolean
+            default: false
+          description: >
+            When `format=json`, count the added and the removed lines of each modified file. The
+            server then reads both versions of each file.
+        - in: query
           name: ignoreWhitespace
           schema:
             type: boolean
@@ -850,6 +858,60 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiError"
+  /api/v1/history/source:
+    get:
+      tags: [History]
+      summary: The versions that changed the source file of a class
+      description: >
+        The versions with another source file of the class than the version before them in the walk.
+        The class is followed over renames and package moves, as on `/history`. A version without
+        sources in the namespace is left out.
+      parameters:
+        - in: query
+          name: q
+          required: true
+          schema:
+            type: string
+          description: >
+            A class internal name (dot-separated FQN also accepted). A nested class answers for the
+            file of its outer class.
+        - in: query
+          name: namespace
+          schema:
+            type: string
+            enum: [yarn, mojmap]
+            default: mojmap
+        - in: query
+          name: from
+          schema:
+            type: string
+          description: Limit the version walk. Either bound may be the older one.
+        - in: query
+          name: to
+          schema:
+            type: string
+        - in: query
+          name: releasesOnly
+          schema:
+            type: boolean
+            default: false
+          description: Walk releases alone, so each change is one between two releases.
+        - $ref: "#/components/parameters/IncludeVariants"
+      responses:
+        "200":
+          description: The changes, oldest first. An unknown class has none.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceChangesResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          description: "`from` or `to` names a version that is not indexed."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
   /api/v1/bodyhash:
     get:
       tags: [BodyHash]
@@ -1011,6 +1073,41 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/overrides/{version}/{className}:
+    get:
+      tags: [Hierarchy]
+      summary: What each method of a class overrides and what overrides it
+      description: >
+        The methods of the class and of its nested classes, each with the methods that it overrides
+        and the methods that override it, the nearest first. An override with other types than the
+        overridden method has a bridge in the bytecode. The answer names the method of the source and
+        not the bridge, so the two keys can have different descriptors. A method without relatives is
+        left out, and so are the classes of the JDK.
+      parameters:
+        - $ref: "#/components/parameters/VersionPath"
+        - in: path
+          name: className
+          required: true
+          schema:
+            type: string
+          description: Slash-separated internal name (`net/minecraft/Foo`) or dot-separated FQN (`net.minecraft.Foo`). Accepts catch-all path segments.
+        - in: query
+          name: namespace
+          schema:
+            type: string
+            enum: [yarn, mojmap]
+            default: mojmap
+      responses:
+        "200":
+          description: The methods that override another one or that have an override.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OverridesResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /api/v1/diff/references:
     get:
       tags: [References]
@@ -1120,6 +1217,15 @@ paths:
             Frames of the caller chain to walk. 1 answers "who calls this" and reports no paths;
             above 1 the response also carries `paths`, the chains that reach the target, outermost
             frame first and at most 200 of them.
+        - in: query
+          name: overrides
+          schema:
+            type: boolean
+            default: false
+          description: >
+            Also count the calls of every method that a target overrides or that overrides it. `via`
+            then names the class of the call. With `depth`, only the first frame of a chain takes the
+            overrides into account.
         - $ref: "#/components/parameters/IncludeVariants"
       responses:
         "200":
@@ -1932,6 +2038,12 @@ components:
           type: integer
         fieldsRemoved:
           type: integer
+        linesAdded:
+          type: integer
+          description: Only with `lines=true`.
+        linesRemoved:
+          type: integer
+          description: Only with `lines=true`.
     FileDiff:
       type: object
       required: [added, removed, modified]
@@ -2177,6 +2289,36 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/HierarchyEdge"
+    MethodOverrides:
+      type: object
+      description: "One method and its relatives. Each is a key `owner:name:descriptor`."
+      required: [method, overrides, overriddenBy]
+      properties:
+        method:
+          type: string
+        overrides:
+          type: array
+          items:
+            type: string
+        overriddenBy:
+          type: array
+          items:
+            type: string
+    OverridesResponse:
+      type: object
+      required: [version, class, namespace, methods]
+      properties:
+        version:
+          type: string
+        class:
+          type: string
+        namespace:
+          type: string
+          enum: [yarn, mojmap]
+        methods:
+          type: array
+          items:
+            $ref: "#/components/schemas/MethodOverrides"
     ReferenceItem:
       type: object
       required: [owner, ownerSimple, kind]
@@ -2208,8 +2350,9 @@ components:
         via:
           type: [string, "null"]
           description: >
-            The subtype that the instruction names as the owner, for a member that the subtype
-            inherits. Null when the instruction names the class that declares the member. An `@At`
+            The class that the instruction names as the owner: a subtype that inherits the member, or
+            with `overrides=true` the class of another method of the same override family. Null when
+            the instruction names the class that declares the member. An `@At`
             target has to name this class. A method whose instructions name several owners gives one
             item for each owner.
     ReferenceRequest:
@@ -2233,6 +2376,14 @@ components:
           type: boolean
           default: false
         includeVariants:
+          type: boolean
+          default: false
+        depth:
+          type: integer
+          minimum: 1
+          maximum: 5
+          default: 1
+        overrides:
           type: boolean
           default: false
     ExistsRequest:
@@ -2388,6 +2539,37 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/HistoryEntry"
+    SourceChange:
+      type: object
+      required: [version, change, path]
+      properties:
+        version:
+          type: string
+        previous:
+          type: [string, "null"]
+          description: The version before this one in the walk. Null for the first version.
+        change:
+          type: string
+          enum: [added, modified, moved, removed]
+        path:
+          type: string
+          description: The source file in `version`, or in `previous` for a removed class.
+    SourceChangesResponse:
+      type: object
+      required: [query, namespace, versions, changes]
+      properties:
+        query:
+          type: string
+        namespace:
+          type: string
+          enum: [yarn, mojmap]
+        versions:
+          type: integer
+          description: How many versions the walk compared.
+        changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/SourceChange"
     BodyHashSpan:
       type: object
       description: A run of consecutive versions whose method body hashes alike.

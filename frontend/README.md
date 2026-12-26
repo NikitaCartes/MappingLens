@@ -18,6 +18,12 @@ The buttons above the source open the references, the hierarchy and the history 
 menu of the source view opens the definition (also F12 or Ctrl+Click), the references, the
 hierarchy, the history of a symbol and the check of a mixin target over a range of versions.
 
+Ctrl+F12 lists the methods and the fields of the class. An arrow next to a method leads to the methods that it
+overrides and to the methods that override it. The pointer on a name shows its type and its class. The pointer on
+a number shows its hexadecimal form and its color.
+
+In Compare, F7 and Shift+F7 go to the next and the previous change, also over the border of a file.
+
 ## Develop
 
 In dev, Vite proxies `/api` → `http://localhost:8080` (see `vite.config.ts`).
@@ -37,6 +43,7 @@ npm run dev                        # http://localhost:5173
 
 ```sh
 npm run build       # type-checks (tsc), then emits a static bundle to dist/
+npm test            # the check of the numbers under the pointer
 ```
 
 Deploy `dist/` as static files and route `/api` to a running `mappinglens serve`

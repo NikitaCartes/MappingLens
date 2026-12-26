@@ -216,6 +216,11 @@ class ClassRow internal constructor(val names: VersionNames, val position: Int) 
     val methods: List<MemberRow> get() = List(classes.methods[content]) { MemberRow(this, it) }
     val fields: List<MemberRow> get() = (classes.methods[content] until memberCount).map { MemberRow(this, it) }
 
+    /** The access flags of the methods that have them, by the `name:descriptor` of [namespace]. */
+    fun methodAccess(namespace: String): Map<String, Int> = buildMap {
+        for (method in methods) put("${method.name(namespace) ?: continue}:${method.desc(namespace)}", method.access ?: continue)
+    }
+
     internal val memberCount: Int get() = classes.members[content]!!.size / ClassContents.WIDTH
     internal val methodCount: Int get() = classes.methods[content]
     internal fun column(member: Int, column: Int): Int = classes.members[content]!![member * ClassContents.WIDTH + column]

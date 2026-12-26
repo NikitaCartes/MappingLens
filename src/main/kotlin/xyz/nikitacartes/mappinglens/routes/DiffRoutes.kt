@@ -59,7 +59,8 @@ fun Route.diffRoutes(diffService: DiffService, versionService: VersionService) {
             call.respondText(patch.patch, ContentType.parse("text/x-diff"))
             return@get
         }
-        call.respond(diffService.diffFiles(from, to, namespace, path))
+        val lines = call.booleanQuery("lines", false) ?: return@get
+        call.respond(diffService.diffFiles(from, to, namespace, path, lines))
     }
     get("/api/v1/diff/patch") {
         val (from, to) = call.versionPair() ?: return@get

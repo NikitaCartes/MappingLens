@@ -8,6 +8,7 @@ import type {
   HierarchyResponse,
   HistoryResponse,
   HistorySpan,
+  OverridesResponse,
   ReferenceGroup,
   ReferenceResponse,
   ResourceDiffResponse,
@@ -16,6 +17,8 @@ import type {
   ResourceTreeResponse,
   ResourceVersion,
   ResourceVersionListResponse,
+  SourceChange,
+  SourceChangesResponse,
   TokensResponse,
   ValidateResponse,
   ValidateSpan,
@@ -135,6 +138,16 @@ export function fetchHierarchy(
   return getJson<HierarchyResponse>(`${BASE}/hierarchy/${v(version)}/${cls(className)}?namespace=${namespace}`, signal);
 }
 
+/** The methods of the source file that override another one or that have an override. */
+export function fetchOverrides(
+  version: string,
+  className: string,
+  namespace: SourceNamespace,
+  signal?: AbortSignal,
+): Promise<OverridesResponse> {
+  return getJson<OverridesResponse>(`${BASE}/overrides/${v(version)}/${cls(className)}?namespace=${namespace}`, signal);
+}
+
 export function fetchTokens(
   version: string,
   className: string,
@@ -150,10 +163,11 @@ export function fetchReferences(
   version: string,
   query: string,
   namespace: SourceNamespace,
+  overrides: boolean,
   signal?: AbortSignal,
 ): Promise<ReferenceGroup> {
   return getJson<ReferenceResponse>(
-    `${BASE}/references/${v(version)}?q=${encodeURIComponent(query)}&namespace=${namespace}`,
+    `${BASE}/references/${v(version)}?q=${encodeURIComponent(query)}&namespace=${namespace}&overrides=${overrides}`,
     signal,
   ).then((r) => r.results[0] ?? { version, query, references: [] });
 }
@@ -176,6 +190,17 @@ export function fetchHistory(
 ): Promise<HistorySpan[]> {
   const params = new URLSearchParams({ q: query, namespace, releasesOnly: String(releasesOnly) });
   return getJson<HistoryResponse>(`${BASE}/history?${params.toString()}`, signal).then((r) => r.results[0]?.spans ?? []);
+}
+
+/** The versions with another source file of the class than the version before, oldest first. */
+export function fetchSourceChanges(
+  query: string,
+  namespace: SourceNamespace,
+  releasesOnly: boolean,
+  signal?: AbortSignal,
+): Promise<SourceChange[]> {
+  const params = new URLSearchParams({ q: query, namespace, releasesOnly: String(releasesOnly) });
+  return getJson<SourceChangesResponse>(`${BASE}/history/source?${params.toString()}`, signal).then((r) => r.changes);
 }
 
 /** Whether a mixin target still applies in each version of a range, oldest span first. */
@@ -226,7 +251,7 @@ export function fetchDiffFiles(
   signal?: AbortSignal,
 ): Promise<FileDiffResponse> {
   return getJson<FileDiffResponse>(
-    `${BASE}/diff/files?from=${v(from)}&to=${v(to)}&namespace=${namespace}`,
+    `${BASE}/diff/files?from=${v(from)}&to=${v(to)}&namespace=${namespace}&lines=true`,
     signal,
   );
 }

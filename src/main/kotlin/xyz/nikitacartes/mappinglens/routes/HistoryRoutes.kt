@@ -30,4 +30,20 @@ fun Route.historyRoutes(service: HistoryService) {
         if (r == null) call.respond(HttpStatusCode.NotFound, ApiError("not_found", "Unknown version in 'from'/'to'", 404))
         else call.respond(r)
     }
+    get("/api/v1/history/source") {
+        val query = call.request.queryParameters.required("q") ?: run {
+            call.respond(HttpStatusCode.BadRequest, ApiError("invalid_query", "Missing 'q' (class)", 400)); return@get
+        }
+        val ns = call.request.queryParameters["namespace"] ?: "mojmap"
+        if (!call.ensureOneOf("namespace", ns, setOf("yarn", "mojmap"))) return@get
+        val releasesOnly = call.booleanQuery("releasesOnly", false) ?: return@get
+        val includeVariants = call.booleanQuery("includeVariants", false) ?: return@get
+        val r = service.sourceChanges(
+            query, ns,
+            call.request.queryParameters["from"], call.request.queryParameters["to"],
+            releasesOnly, includeVariants,
+        )
+        if (r == null) call.respond(HttpStatusCode.NotFound, ApiError("not_found", "Unknown version in 'from'/'to'", 404))
+        else call.respond(r)
+    }
 }

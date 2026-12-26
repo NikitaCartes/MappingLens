@@ -3,6 +3,26 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [16.4]
+
+The index is the same, so no reindex is needed.
+
+### Added
+- `/overrides/{version}/{className}` gives the methods that each method of a class overrides and the methods that
+  override it.
+- `overrides=true` on `/references` adds the calls of every method that a target overrides or that overrides it.
+- `/history/source` lists the versions with another source file of a class, each with the version before it.
+- `lines=true` on `/diff/files` counts the added and the removed lines of each changed file.
+- The explorer, source view: arrows next to the methods that override another one or that have an override, a list
+  of the methods and the fields (Ctrl+F12), and the type and the class of a name under the pointer. A number under
+  the pointer shows its hexadecimal form and its color.
+- The explorer, Compare: the next and the previous change over the borders of the files (F7, Shift+F7), the changed
+  lines of each file, a view in one column, and buttons for the last releases and the last snapshots.
+- The explorer, History: the versions that changed the source of the class. A row opens the comparison.
+
+### Changed
+- A file in Compare opens at its first change.
+
 ## [16.3]
 
 The API and the indexes are the same, so no reindex is needed.

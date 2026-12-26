@@ -1,5 +1,7 @@
 package xyz.nikitacartes.mappinglens.model
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -230,6 +232,7 @@ data class DiffResponse(
     val truncated: Boolean = false,
 )
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class FileChange(
     val path: String,
@@ -237,6 +240,9 @@ data class FileChange(
     val methodsRemoved: Int = 0,
     val fieldsAdded: Int = 0,
     val fieldsRemoved: Int = 0,
+    /** Only in an answer to `lines=true`, because the server reads both source files for them. */
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val linesAdded: Int? = null,
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val linesRemoved: Int? = null,
 )
 
 @Serializable
@@ -324,6 +330,23 @@ data class HierarchyResponse(
     val edges: List<HierarchyEdge>,
 )
 
+/** One method and its relatives, the nearest first. Each is a key such as `owner:name:descriptor`. */
+@Serializable
+data class MethodOverrides(
+    val method: String,
+    val overrides: List<String>,
+    val overriddenBy: List<String>,
+)
+
+@Serializable
+data class OverridesResponse(
+    val version: String,
+    val `class`: String,
+    val namespace: String,
+    /** The methods of the class and of the classes nested in it. A method without relatives is left out. */
+    val methods: List<MethodOverrides>,
+)
+
 @Serializable
 data class SourceToken(
     // Monaco-style 1-based range (endColumn is exclusive, i.e. one past the last char).
@@ -359,7 +382,7 @@ data class ReferenceItem(
     /** The javac lambda body the reference sits in, when [member] is the method that lambda is written in. */
     val synthetic: String? = null,
     /**
-     * The subtype the instruction names as the owner, when it is not the class that declares the
+     * The class the instruction names as the owner, when it is not the class that declares the
      * member. An `@At` target has to name this class, and [count] counts its instructions alone.
      */
     val via: String? = null,
@@ -441,6 +464,8 @@ data class ReferenceRequest(
     val includeVariants: Boolean = false,
     /** Frames of the caller chain to walk; 1 answers "who calls this" and reports no paths. */
     val depth: Int = 1,
+    /** Also answer for every method that a target overrides and that overrides it. */
+    val overrides: Boolean = false,
 )
 
 @Serializable
@@ -536,6 +561,25 @@ data class HistoryEntry(
 data class HistoryResponse(
     val namespace: String,
     val results: List<HistoryEntry>,
+)
+
+/** A version with another source file of the class than [previous], the version before it in the walk. */
+@Serializable
+data class SourceChange(
+    val version: String,
+    val previous: String?,
+    val change: String, // added | modified | moved | removed
+    /** The source file in [version], or in [previous] for a removed class. */
+    val path: String,
+)
+
+@Serializable
+data class SourceChangesResponse(
+    val query: String,
+    val namespace: String,
+    /** How many versions the walk compared. A version without sources in the namespace does not count. */
+    val versions: Int,
+    val changes: List<SourceChange>,
 )
 
 /**

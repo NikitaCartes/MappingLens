@@ -77,12 +77,16 @@ class ReferenceService(private val jars: JarContents) {
      *
      * [depth] above 1 also walks the callers of the callers, up to that many frames, and reports the
      * chains as `paths` — "which entry points reach this" rather than "who calls this".
+     *
+     * With [overrides] a method also answers for the methods that it overrides and that override it, see
+     * [Overrides.family]. Only the first frame of a chain does, because each frame would multiply the chains.
      */
     fun references(
         versions: List<String>,
         targets: List<String>,
         namespace: String,
         depth: Int = 1,
+        overrides: Boolean = false,
         maxPaths: Int = MAX_PATHS,
     ): ReferenceResponse? {
         if (namespace != "yarn" && namespace != "mojmap") return null
@@ -92,11 +96,12 @@ class ReferenceService(private val jars: JarContents) {
             var sites = 0
             val groups = available.flatMap { version ->
                 val decls = lookup.declarations(version)
+                val methods = if (overrides) Overrides(decls::get, jars.methodAccess(version, namespace)) else null
                 targets.map { query ->
                     val target = normalizeKey(query)
                     // A key asked under a subclass is answered for the class that declares the member.
                     val normalized = normalizeTarget(decls, target)
-                    val found = callers(lookup, decls, version, normalized)
+                    val found = callers(lookup, decls, version, normalized, methods?.family(normalized).orEmpty())
                     sites += found.size
                     require(sites <= MAX_SITES) { "The answer has more than $MAX_SITES references. Ask for fewer targets or versions" }
                     val (resolved, candidates) = when {
@@ -110,7 +115,7 @@ class ReferenceService(private val jars: JarContents) {
                         references = items(found),
                         resolved = resolved,
                         candidates = candidates,
-                        paths = if (depth > 1) walk(lookup, decls, version, normalized, depth, maxPaths) else emptyList(),
+                        paths = if (depth > 1) walk(lookup, decls, version, normalized, found, depth, maxPaths) else emptyList(),
                     )
                 }
             }
@@ -183,30 +188,46 @@ class ReferenceService(private val jars: JarContents) {
 
     /**
      * Who uses the class or the member [key], over the rows of its owner and of every subtype that
-     * inherits the member.
+     * inherits the member. The methods of [family] answer together with [key]. A bridge in the family
+     * only calls the method that it belongs to, so it is not a caller.
+     */
+    private fun callers(
+        lookup: Lookup, decls: DeclarationLookup, version: String, key: String, family: Set<Overrides.Method> = emptySet(),
+    ): Referrers {
+        val owner = key.substringBefore(':')
+        val keys = family.flatMapTo(linkedSetOf(key)) { method -> method.members.map { "${method.owner}:$it" } }
+        val bridges = family.flatMapTo(HashSet()) { method -> method.bridges.map { "${method.owner}:$it" } }
+        val found = LinkedHashMap<Referrer, Int>()
+        for (row in keys.flatMapTo(LinkedHashSet()) { rows(decls, it) }) {
+            val via = row.substringBefore(':').takeIf { it != owner }
+            for ((referrer, count) in lookup.at(version, row)) {
+                if ("${referrer.owner}:${referrer.member}:${referrer.descriptor}" in bridges) continue
+                found.merge(if (via == null) referrer else referrer.copy(via = via), count, Int::plus)
+            }
+        }
+        return found
+    }
+
+    /**
+     * The keys that an instruction can name for the member [key].
      *
      * The index holds the owner that the instruction names, and `this.hurt()` names the class the
      * call is written in. The row of the declaring class alone misses such a call. The descent stops
      * at a class that declares the member again, because its row holds the callers of the override.
      */
-    private fun callers(lookup: Lookup, decls: DeclarationLookup, version: String, key: String): Referrers {
+    private fun rows(decls: DeclarationLookup, key: String): List<String> {
         val memberKey = key.substringAfter(':', "")
-        val own = lookup.at(version, key)
         // A class key, a key without a descriptor and a constructor have nothing to inherit.
-        if (':' !in memberKey || memberKey.startsWith("<")) return own
-        val found = LinkedHashMap(own)
-        val seen = hashSetOf(key.substringBefore(':'))
+        if (':' !in memberKey || memberKey.startsWith("<")) return listOf(key)
+        val seen = linkedSetOf(key.substringBefore(':'))
         val queue = ArrayDeque(decls[key.substringBefore(':')]?.subtypes.orEmpty())
         while (queue.isNotEmpty()) {
             val subtype = queue.removeFirst()
             val decl = decls[subtype] ?: continue
-            if (!seen.add(subtype) || memberKey in decl.members) continue
+            if (memberKey in decl.members || !seen.add(subtype)) continue
             queue += decl.subtypes
-            for ((referrer, count) in lookup.at(version, "$subtype:$memberKey")) {
-                found[referrer.copy(via = subtype)] = count
-            }
         }
-        return found
+        return seen.map { "$it:$memberKey" }
     }
 
     /**
@@ -315,6 +336,7 @@ class ReferenceService(private val jars: JarContents) {
 
     /**
      * Every chain of callers reaching [target], outermost frame first, at most [depth] frames long.
+     * [direct] holds the callers of [target] itself.
      *
      * Cycles are broken per path rather than globally: a shared helper is legitimately reached
      * through several chains, and one global visited-set would keep the first chain and drop the
@@ -325,6 +347,7 @@ class ReferenceService(private val jars: JarContents) {
         decls: DeclarationLookup,
         version: String,
         target: String,
+        direct: Referrers,
         depth: Int,
         maxPaths: Int,
     ): List<List<ReferenceItem>> {
@@ -332,7 +355,7 @@ class ReferenceService(private val jars: JarContents) {
 
         fun step(key: String, path: List<ReferenceItem>, seen: Set<String>) {
             if (paths.size >= maxPaths) return
-            val callers = callers(lookup, decls, version, key).filterKeys { it.member != null }
+            val callers = (if (path.isEmpty()) direct else callers(lookup, decls, version, key)).filterKeys { it.member != null }
             if (callers.isEmpty() || path.size >= depth) {
                 if (path.isNotEmpty()) paths.add(path.asReversed().toList())
                 return

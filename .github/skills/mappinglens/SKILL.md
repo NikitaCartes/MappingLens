@@ -79,11 +79,13 @@ All paths take the `/api/v1` prefix unless noted.
 
 - **Names**: `/search`, `/search/source` (text in the decompiled sources), `/translate`, `POST /translate/{version}` (up to 2000 keys),
   `/classes/{version}`.
-- **Across versions**: `/history` (one key, every version, as spans), `/diff` (mapping elements),
+- **Across versions**: `/history` (one key, every version, as spans), `/history/source` (the versions
+  that changed the source file of a class), `/diff` (mapping elements),
   `/diff/files`, `/diff/patch` (real source patch), `/diff/references` (call sites), `/bodyhash`
   (did a body change), `/blame/{version}/{className}` (which version last touched each line).
 - **One version**: `/compare/{version}/{className}` (Yarn and Mojmap member by member), `/source`,
-  `/bytecode`, `/tokens`, `/hierarchy`, `/references/{version}`, `POST /exists/{version}`.
+  `/bytecode`, `/tokens`, `/hierarchy`, `/overrides` (what each method overrides and what overrides it),
+  `/references/{version}`, `POST /exists/{version}`.
 - **Mixins**: `POST /validate` over a range, `POST /exists/{version}` for one version, `/references`
   and `/diff/references` for the `@At(target = ...)` half.
 - **Resources**: `/resources/versions`, `/tree`, `/file`, `/diff`, `/history`, `/search`.

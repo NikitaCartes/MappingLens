@@ -26,12 +26,12 @@ read-only GitCraft store, and the index is opened with `PRAGMA query_only=ON`.
 | Name translation      | Translates one name, or a batch of keys, between namespaces.                         |
 | Symbol diff           | Added, removed and renamed classes, methods and fields between two versions, and the ones with other modifiers. |
 | Source diff           | Changed files, and a unified or git patch of the source.                             |
-| Version history       | One class or member across every version, as ranges that share an answer.            |
+| Version history       | One class or member across every version, as ranges that share an answer, and the versions that changed a source file. |
 | Method body hash      | One method's body hashed for each version of a range, equal neighbours collapsed.    |
 | Compare Yarn/Mojmap   | Member-correspondence table for one class.                                           |
 | Bytecode              | ASM Textifier output for a class, in any namespace.                                  |
 | Source                | Decompiled `.java` from the artifact store.                                          |
-| Inheritance hierarchy | Supertypes and subtypes of a class.                                                  |
+| Inheritance hierarchy | Supertypes and subtypes of a class, and what each method overrides.                  |
 | References            | Where a class, method or field is used, from a prebuilt reverse index.               |
 | Existence check       | Batch check that classes or members still exist in a version.                        |
 | Mixin target matrix   | A set of mixin targets checked against every version of a range.                     |
@@ -422,6 +422,8 @@ Parameters: `from`, `to` (required); `namespace` (for `/diff`: `yarn`/`mojmap`/`
   `static`, `final` or `abstract`. `oldAccess` and `newAccess` hold the modifiers. `changeType=access`
   keeps this list alone. The obfuscation widens some members, for example `private` to package-private.
   Between an obfuscated and an unobfuscated version, such a difference is not reported.
+- `/diff/files` with `lines=true` adds `linesAdded` and `linesRemoved` to each file in `modified`. The
+  server then reads both versions of each file, which takes about 0.1 s between two releases.
 - A patch without `limit` holds every changed file. The patch between 1.21.11 and 26.2 has 39 MB.
 - `/diff/files?format=patch` and `/diff/patch` take `ignoreWhitespace` (default `false`), which
   collapses hunks that differ only in decompiler cosmetics. Patches are minimal by construction
@@ -434,6 +436,7 @@ Parameters: `from`, `to` (required); `namespace` (for `/diff`: `yarn`/`mojmap`/`
 | Endpoint                      | Description                                                                          |
 |-------------------------------|--------------------------------------------------------------------------------------|
 | `GET /api/v1/history?q=<key>` | One class or member across every indexed version, as ranges (`spans`) sharing an answer |
+| `GET /api/v1/history/source?q=<class>` | The versions with another source file of one class                          |
 
 Parameters: `q` (required, repeatable up to 50: a class internal name or `owner:name`), `namespace`
 (default `mojmap`), `from`/`to` (either bound may be the older one; an unknown version returns
@@ -465,6 +468,12 @@ overload.
   say over which versions.
 - `/history` reads the mapping index and `/exists` reads the jar the mod runs against. When the two
   disagree, the jar is right.
+
+`/history/source` takes one class and the same bounds and filters, with `namespace` as `yarn` or
+`mojmap`. The response is `{query, namespace, versions, changes[]}`. Each change has `version`,
+`previous`, `change` (`added`, `modified`, `moved` or `removed`) and `path`. `previous` is the version
+before it in the walk, so the pair fits `/diff/patch`. A version without sources in the namespace is
+left out, and `versions` counts the others. A nested class answers for the file of its outer class.
 
 ### Method body hash
 
@@ -574,11 +583,19 @@ variant was built from.
 | Endpoint                                         | Description                                                                                                                    |
 |--------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
 | `GET /api/v1/hierarchy/{version}/{className...}` | Supertypes and subtypes of a class (nodes/edges); `namespace=yarn/mojmap`                                                       |
-| `GET /api/v1/references/{version}?q=<key>`       | Uses of classes or members (`q` is `owner` or `owner:name:descriptor`, repeatable); `namespace`, `releasesOnly`, `to`, `depth`   |
+| `GET /api/v1/overrides/{version}/{className...}` | The methods that each method of a class overrides, and the methods that override it; `namespace=yarn/mojmap`                    |
+| `GET /api/v1/references/{version}?q=<key>`       | Uses of classes or members (`q` is `owner` or `owner:name:descriptor`, repeatable); `namespace`, `releasesOnly`, `to`, `depth`, `overrides` |
 | `POST /api/v1/references/{version}`              | The same call with the targets in a body, up to 2000; `QUERY` is accepted here too                                              |
 | `GET /api/v1/diff/references?from=&to=&q=`       | How the sites using a class or member changed between two versions; `{changes: {added, removed, moved}}`                        |
 | `POST /api/v1/exists/{version}`                  | Batch existence check; body `{namespace, members[]}`; response `{results:[{key, exists, closest, reason, candidates}]}`          |
 | `POST /api/v1/validate?from=&to=`                | The same check over a range, plus the injection point (see Mixin target matrix)                                                 |
+
+`overrides` answers `{version, class, namespace, methods[]}`. Each method has `method`, `overrides` and
+`overriddenBy`, all as `owner:name:descriptor` with the nearest first. The answer covers the classes nested
+in the class too, and a method without relatives is left out. An override with other types than the
+overridden method has a bridge in the bytecode. The answer names the method of the source and not the
+bridge, so the two keys can have different descriptors. The classes of the JDK are not in the index, and an
+override of `toString` is therefore not in the answer.
 
 Each `references` group carries `resolved`. False means the group is not an answer about the target:
 the key carries no descriptor and can never match the `name:descriptor` the index is keyed by, or
@@ -606,6 +623,11 @@ call is written in. A member key therefore answers for the declaring class and f
 inherits the member. `via` names that subtype. `via` is null when the instruction names the declaring
 class. In 26.2 `Entity:getId:()I` answers with 112 sites, and 53 of them carry `via`. A subtype that
 declares the member again has callers of its own, and its own key lists them.
+
+`overrides=true` also counts the calls of every method that the target overrides or that overrides it,
+over any number of steps. In 26.2 `Creeper:tick:()V` has no caller of its own, and 76 with
+`overrides=true`. `via` then names the class of the call for each of the others. With `depth`, only the
+first frame of a chain takes the overrides into account.
 
 An `@At` target has to name the owner that the instruction names, so write the target with the class
 in `via`. One calling method gives one entry for each owner that its instructions name. A member that

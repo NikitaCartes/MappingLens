@@ -120,6 +120,8 @@ share this schema.
                  "methodsAdded": 0, "methodsRemoved": 0, "fieldsAdded": 0, "fieldsRemoved": 0}]}}
 ```
 
+`lines=true` adds `linesAdded` and `linesRemoved` to each entry of `modified`.
+
 ## `/diff/patch` (`format=json`)
 
 ```json
@@ -237,6 +239,24 @@ change is sometimes invisible in `members[].intermediaryDescriptor`.
             "isInterface": false, "isAbstract": false}],
  "edges": [{"parent": "net/minecraft/world/level/block/state/BlockBehaviour$BlockStateBase",
             "child": "net/minecraft/world/level/block/state/BlockState"}]}
+```
+
+## `/overrides/{version}/{className}`
+
+```json
+{"version": "1.21.11", "class": "net/minecraft/client/renderer/entity/CreeperRenderer", "namespace": "mojmap",
+ "methods": [
+   {"method": "net/minecraft/client/renderer/entity/CreeperRenderer:getWhiteOverlayProgress:(Lnet/minecraft/client/renderer/entity/state/CreeperRenderState;)F",
+    "overrides": ["net/minecraft/client/renderer/entity/LivingEntityRenderer:getWhiteOverlayProgress:(Lnet/minecraft/client/renderer/entity/state/LivingEntityRenderState;)F"],
+    "overriddenBy": []}]}
+```
+
+## `/history/source`
+
+```json
+{"query": "net/minecraft/world/entity/Entity", "namespace": "mojmap", "versions": 2, "changes": [
+  {"version": "1.21.11", "previous": null, "change": "added", "path": "net/minecraft/world/entity/Entity.java"},
+  {"version": "26.2", "previous": "1.21.11", "change": "modified", "path": "net/minecraft/world/entity/Entity.java"}]}
 ```
 
 ## `/references/{version}`

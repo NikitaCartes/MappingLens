@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { List, Spin, Tag, Typography } from "antd";
+import { Checkbox, List, Spin, Tag, Typography } from "antd";
 import { fetchReferences } from "../api";
 import { messageOf, readableDescriptor } from "../util";
 import type { ReferenceGroup, ReferenceItem } from "../types";
@@ -12,6 +12,8 @@ const KIND_COLOR: Record<string, string> = { class: "blue", method: "green", fie
 export function ReferencesView({ tab }: { tab: ViewTab }) {
   const openClass = useOpenClass();
   const query = targetKey(tab.target);
+  const { member } = tab.target;
+  const [overrides, setOverrides] = useState(false);
   const [data, setData] = useState<ReferenceGroup | undefined>(undefined);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -20,7 +22,7 @@ export function ReferencesView({ tab }: { tab: ViewTab }) {
     const controller = new AbortController();
     setLoading(true);
     setError(undefined);
-    fetchReferences(tab.version, query, tab.namespace, controller.signal)
+    fetchReferences(tab.version, query, tab.namespace, overrides, controller.signal)
       .then((r) => {
         setData(r);
         setLoading(false);
@@ -31,7 +33,7 @@ export function ReferencesView({ tab }: { tab: ViewTab }) {
         setLoading(false);
       });
     return () => controller.abort();
-  }, [tab.version, query, tab.namespace]);
+  }, [tab.version, query, tab.namespace, overrides]);
 
   // Opens at the first use inside the method that holds the reference.
   const open = (item: ReferenceItem) => {
@@ -55,7 +57,16 @@ export function ReferencesView({ tab }: { tab: ViewTab }) {
         <Typography.Text type="secondary">
           {data ? `${data.references.length} reference${data.references.length === 1 ? "" : "s"} to ` : "References to "}
           <code>{targetTitle(tab.target)}</code>
-        </Typography.Text>
+        </Typography.Text>{" "}
+        {member?.type === "method" && member.name !== "<init>" && (
+          <Checkbox
+            checked={overrides}
+            onChange={(e) => setOverrides(e.target.checked)}
+            title="Also the calls of every method that this one overrides or that overrides it"
+          >
+            With overrides
+          </Checkbox>
+        )}
         <List
           size="small"
           dataSource={data?.references ?? []}

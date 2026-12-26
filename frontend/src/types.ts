@@ -168,6 +168,8 @@ export interface FileChange {
   methodsRemoved: number;
   fieldsAdded: number;
   fieldsRemoved: number;
+  linesAdded?: number;
+  linesRemoved?: number;
 }
 
 export interface FileDiff {
@@ -201,6 +203,20 @@ export interface HierarchyResponse {
   root: string;
   nodes: HierarchyNode[];
   edges: HierarchyEdge[];
+}
+
+/** A method and its relatives, each as `owner:name:descriptor`. */
+export interface MethodOverrides {
+  method: string;
+  overrides: string[];
+  overriddenBy: string[];
+}
+
+export interface OverridesResponse {
+  version: string;
+  class: string;
+  namespace: string;
+  methods: MethodOverrides[];
 }
 
 export interface ReferenceItem {
@@ -250,6 +266,21 @@ export interface HistorySpan {
 export interface HistoryResponse {
   namespace: string;
   results: { query: string; type: string; spans: HistorySpan[] }[];
+}
+
+/** A version with another source file of a class than the version before it. */
+export interface SourceChange {
+  version: string;
+  previous: string | null;
+  change: "added" | "modified" | "moved" | "removed";
+  path: string; // of a removed class, the last path
+}
+
+export interface SourceChangesResponse {
+  query: string;
+  namespace: string;
+  versions: number;
+  changes: SourceChange[];
 }
 
 export interface ValidateTarget {

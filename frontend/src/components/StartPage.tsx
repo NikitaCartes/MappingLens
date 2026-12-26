@@ -26,6 +26,11 @@ export function StartPage({ onSearch, onPage }: { onSearch: (query: string) => v
           <kbd>Ctrl</kbd> + click or <kbd>F12</kbd> opens the declaration of a name.
         </li>
         <li>Right-click a name for its references, its history, and its mixin or access widener entry.</li>
+        <li>
+          <kbd>Ctrl</kbd> + <kbd>F12</kbd> lists the methods and the fields of the class.
+        </li>
+        <li>An arrow next to a method leads to the methods that it overrides and to the methods that override it.</li>
+        <li>The pointer on a name shows its type and its class, and on a number its hexadecimal form and its color.</li>
         <li>Blame shows the version that last changed each line.</li>
       </ul>
       <h2>More</h2>

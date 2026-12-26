@@ -15,6 +15,14 @@ class JarContents(private val config: AppConfig, private val file: IndexFile) {
     private val declarations = lruCache<Pair<String, String>, Map<String, ClassDecl>>(config.cache.declarations)
     private val references = lruCache<Pair<String, String>, Map<String, Map<String, Referrers>>>(config.cache.referenceIndexes)
 
+    fun names(version: String): VersionNames? = file.index().names(version)
+
+    /** The access flags of the methods of a class in [version], by `name:descriptor`. The declarations do not have them. */
+    fun methodAccess(version: String, namespace: String): (String) -> Map<String, Int> {
+        val names = names(version)
+        return { owner -> names?.classAt(namespace, owner)?.methodAccess(namespace).orEmpty() }
+    }
+
     fun declarations(namespace: String) = Reader("decls", namespace, Declarations::decode, declarations, Declarations::scan)
     fun references(namespace: String) = Reader("refs", namespace, References::decode, references, ReferenceService::scanJar)
 

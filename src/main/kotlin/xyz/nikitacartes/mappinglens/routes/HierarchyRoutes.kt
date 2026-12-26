@@ -17,4 +17,13 @@ fun Route.hierarchyRoutes(service: HierarchyService) {
         if (r == null) call.respond(HttpStatusCode.NotFound, ApiError("not_found", "Class or jar not found", 404))
         else call.respond(r)
     }
+    get("/api/v1/overrides/{version}/{className...}") {
+        val version = call.parameters["version"]!!
+        val name = call.classNameParam() ?: return@get
+        val ns = call.request.queryParameters["namespace"] ?: "mojmap"
+        if (!call.ensureOneOf("namespace", ns, setOf("yarn", "mojmap"))) return@get
+        val r = service.overrides(version, name, ns)
+        if (r == null) call.respond(HttpStatusCode.NotFound, ApiError("not_found", "Class or jar not found", 404))
+        else call.respond(r)
+    }
 }

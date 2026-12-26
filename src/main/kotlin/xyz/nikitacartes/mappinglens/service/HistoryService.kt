@@ -12,6 +12,8 @@ import xyz.nikitacartes.mappinglens.model.HistoryEntry
 import xyz.nikitacartes.mappinglens.model.HistoryMember
 import xyz.nikitacartes.mappinglens.model.HistoryResponse
 import xyz.nikitacartes.mappinglens.model.HistorySpan
+import xyz.nikitacartes.mappinglens.model.SourceChange
+import xyz.nikitacartes.mappinglens.model.SourceChangesResponse
 import xyz.nikitacartes.mappinglens.routes.normalizeClassName
 
 /**
@@ -66,6 +68,24 @@ class HistoryService(private val file: IndexFile, private val jars: JarContents)
         releasesOnly: Boolean = false,
         includeVariants: Boolean = false,
     ): HistoryResponse? {
+        val walk = walk(namespace, from, to, releasesOnly, includeVariants) ?: return null
+        return HistoryResponse(namespace, queries.map(walk::entry))
+    }
+
+    /**
+     * The versions with another source file of the class [query] than the version before. The class is
+     * followed as [history] follows it. Returns null when [from] or [to] is not indexed.
+     */
+    fun sourceChanges(
+        query: String,
+        namespace: String,
+        from: String?,
+        to: String?,
+        releasesOnly: Boolean = false,
+        includeVariants: Boolean = false,
+    ): SourceChangesResponse? = walk(namespace, from, to, releasesOnly, includeVariants)?.sourceChanges(query)
+
+    private fun walk(namespace: String, from: String?, to: String?, releasesOnly: Boolean, includeVariants: Boolean): Walk? {
         val index = file.index()
         val all = index.versions
         val lo = if (from == null) 0 else all.indexOfFirst { it.versionId == from }
@@ -73,8 +93,7 @@ class HistoryService(private val file: IndexFile, private val jars: JarContents)
         if (from != null && lo < 0 || to != null && hi < 0) return null
         val versions = all.subList(minOf(lo, hi), maxOf(lo, hi) + 1)
             .filter { (includeVariants || it.variantOf == null) && (!releasesOnly || it.releaseType == "release") }
-        val walk = Walk(index, if (namespace == "yarn" || namespace == "intermediary") namespace else "mojmap", versions)
-        return HistoryResponse(namespace, queries.map(walk::entry))
+        return Walk(index, if (namespace == "yarn" || namespace == "intermediary") namespace else "mojmap", versions)
     }
 
     /** A method or a field, as its class [content] and its place [at] in it. */
@@ -139,6 +158,34 @@ class HistoryService(private val file: IndexFile, private val jars: JarContents)
                     // answer; the empty history this used to return read like the query was malformed.
                     SpanKey(present = false, owner = ownerName(owners, v))
                 })
+        }
+
+        fun sourceChanges(query: String): SourceChangesResponse {
+            val kind = "sources-$namespace"
+            val owners = resolveOwners(normalizeClassName(query))
+            // A version without a source text says nothing about the class.
+            val withSources = index.sets[kind].orEmpty().filterNotNull().fold(LongArray(index.versions.maxOf { it.id } / 64 + 1)) { all, set ->
+                all.also { set.forEachIndexed { at, bits -> if (at < all.size) all[at] = all[at] or bits } }
+            }
+            val compared = versions.filter { withSources.holds(it.id) }
+            // The index gives each distinct text of a file a number, so two versions with the same number have the same file.
+            val textsOf = HashMap<String, List<Int>>()
+            fun texts(path: String) = textsOf.getOrPut(path) {
+                val id = strings.find(path)
+                if (id <= 0) emptyList() else index.textPaths.indices.filter { index.textPaths[it] == id }
+            }
+            val files = compared.map { version ->
+                val path = ownerName(owners, version)?.let { "${it.substringBefore('$')}.java" }
+                path?.let { texts(it).firstOrNull { text -> index.holds(version, kind, text) } }?.let { path to it }
+            }
+            val changes = compared.indices.mapNotNull { at ->
+                val before = files.getOrNull(at - 1)
+                val now = files[at]
+                if (before == now) return@mapNotNull null
+                val change = if (before == null) "added" else if (now == null) "removed" else if (before.first != now.first) "moved" else "modified"
+                SourceChange(compared[at].versionId, compared.getOrNull(at - 1)?.versionId, change, (now ?: before)!!.first)
+            }
+            return SourceChangesResponse(query, namespace, compared.size, changes)
         }
 
         private fun ownerName(owners: Map<Int, Int>, version: VersionRow) = owners[version.id]?.let { strings[names[it]] }

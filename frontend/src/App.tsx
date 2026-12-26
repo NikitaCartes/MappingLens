@@ -13,7 +13,7 @@ import type {
 import { Sidebar, type Mode } from "./components/Sidebar";
 import { StartPage } from "./components/StartPage";
 import { readLink, updateLink } from "./link";
-import { OpenClassProvider, type OpenClassRequest, type OpenViewRequest } from "./openClass";
+import { OpenClassProvider, type OpenClassRequest, type OpenCompareRequest, type OpenViewRequest } from "./openClass";
 import { classKey, nameIn, sameClass, tabLabel, VIEW_KINDS, type CodeTab, type Tab, type ViewKind, type ViewTab } from "./tabs";
 import { parseTarget, targetKey, targetTitle } from "./tokens";
 
@@ -279,7 +279,14 @@ export default function App() {
     setTabs((prev) => prev.map((t) => (t.key === key && t.kind === "code" ? { ...t, ...patch } : t)));
   }, []);
 
-  const tabActions = useMemo(() => ({ openClass, openView }), [openClass, openView]);
+  // Compare reads its state out of the address when it opens.
+  const openCompare = useCallback(({ namespace, ...pair }: OpenCompareRequest) => {
+    updateLink({ ...pair, as: "source" });
+    setSourceNamespace(namespace);
+    setMode("compare");
+  }, []);
+
+  const tabActions = useMemo(() => ({ openClass, openView, openCompare }), [openClass, openView, openCompare]);
 
   const closeTab = useCallback((key: string) => {
     setTabs((prev) => {

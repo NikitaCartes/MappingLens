@@ -17,16 +17,26 @@ export interface OpenViewRequest {
   namespace: SourceNamespace;
 }
 
+export interface OpenCompareRequest {
+  from: string;
+  to: string;
+  file: string;
+  namespace: SourceNamespace;
+}
+
 export interface TabActions {
   openClass: (req: OpenClassRequest) => void;
   openView: (req: OpenViewRequest) => void;
+  openCompare: (req: OpenCompareRequest) => void;
 }
 
 const TabActionsContext = createContext<TabActions>({
   openClass: () => {},
   openView: () => {},
+  openCompare: () => {},
 });
 
 export const OpenClassProvider = TabActionsContext.Provider;
 export const useOpenClass = (): TabActions["openClass"] => useContext(TabActionsContext).openClass;
 export const useOpenView = (): TabActions["openView"] => useContext(TabActionsContext).openView;
+export const useOpenCompare = (): TabActions["openCompare"] => useContext(TabActionsContext).openCompare;

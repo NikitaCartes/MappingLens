@@ -32,6 +32,7 @@ fun Route.referenceRoutes(service: ReferenceService, versionService: VersionServ
         val includeVariants = call.booleanQuery("includeVariants", false) ?: return@get
         val releasesOnly = call.booleanQuery("releasesOnly", false) ?: return@get
         val depth = call.intQuery("depth", 1, 1, MAX_DEPTH) ?: return@get
+        val overrides = call.booleanQuery("overrides", false) ?: return@get
         val params = call.request.queryParameters
         val request = ReferenceRequest(
             namespace = params["namespace"] ?: "mojmap",
@@ -40,6 +41,7 @@ fun Route.referenceRoutes(service: ReferenceService, versionService: VersionServ
             releasesOnly = releasesOnly,
             includeVariants = includeVariants,
             depth = depth,
+            overrides = overrides,
         )
         call.respondReferences(service, versionService, request, MAX_TARGETS_QUERY)
     }
@@ -67,7 +69,7 @@ fun Route.referenceRoutes(service: ReferenceService, versionService: VersionServ
                 val request = runCatching { call.receive<ReferenceRequest>() }.getOrNull() ?: run {
                     call.respond(
                         HttpStatusCode.BadRequest,
-                        ApiError("invalid_body", "Expected {namespace, targets[], to, releasesOnly, includeVariants}", 400),
+                        ApiError("invalid_body", "Expected {namespace, targets[], to, releasesOnly, includeVariants, depth, overrides}", 400),
                     )
                     return@handle
                 }
@@ -117,7 +119,7 @@ private suspend fun ApplicationCall.respondReferences(
         ); return
     }
 
-    val r = service.references(versions, request.targets, request.namespace, request.depth)
+    val r = service.references(versions, request.targets, request.namespace, request.depth, request.overrides)
     if (r == null) respond(HttpStatusCode.NotFound, ApiError("not_found", "No named jar for the requested versions (${request.namespace})", 404))
     else respond(r)
 }

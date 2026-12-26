@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { Checkbox, Spin, Table, Typography } from "antd";
-import { fetchHistory } from "../api";
-import { useOpenClass } from "../openClass";
+import { Checkbox, Spin, Table, Tag, Typography } from "antd";
+import { fetchHistory, fetchSourceChanges } from "../api";
+import { useOpenClass, useOpenCompare } from "../openClass";
 import type { ViewTab } from "../tabs";
 import { targetKey, targetTitle } from "../tokens";
-import type { HistorySpan, SourceNamespace } from "../types";
-import { messageOf } from "../util";
+import type { HistorySpan, SourceChange, SourceNamespace } from "../types";
+import { messageOf, simpleClassName } from "../util";
 import { spanRange } from "./ValidateView";
 
 /** What the class or the member was called in one span, a line for each overload. */
@@ -13,6 +13,78 @@ function names(span: HistorySpan, namespace: SourceNamespace): string[] {
   if (!span.members?.length) return [span[namespace] ?? span.intermediary ?? ""];
   return span.members.map(
     (m) => (m[namespace] ?? m.intermediary ?? "") + ((namespace === "mojmap" ? m.mojmapDescriptor : null) ?? m.intermediaryDescriptor ?? ""),
+  );
+}
+
+const CHANGE_COLOR: Record<SourceChange["change"], string> = { added: "green", modified: "blue", moved: "gold", removed: "red" };
+
+/** The versions with another source file of the class. A row opens the comparison with the version before. */
+function SourceChanges({ tab, releasesOnly }: { tab: ViewTab; releasesOnly: boolean }) {
+  const openCompare = useOpenCompare();
+  const { className } = tab.target;
+  const [changes, setChanges] = useState<SourceChange[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setLoading(true);
+    setError(undefined);
+    fetchSourceChanges(className, tab.namespace, releasesOnly, controller.signal)
+      .then((r) => {
+        setChanges(r.reverse()); // newest first, as the version lists are
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError(messageOf(err));
+        setLoading(false);
+      });
+    return () => controller.abort();
+  }, [className, tab.namespace, releasesOnly]);
+
+  const open = ({ previous, version, path }: SourceChange) => {
+    if (previous) openCompare({ from: previous, to: version, file: path, namespace: tab.namespace });
+  };
+
+  return (
+    <>
+      <div className="viewtab-head viewtab-next">
+        <Typography.Text type="secondary">
+          Versions that changed the source of <code>{simpleClassName(className).split("$")[0]}</code>
+          {!loading && !error && ` (${changes.length})`}
+        </Typography.Text>
+      </div>
+      {error ? (
+        <p className="hint error">{error}</p>
+      ) : (
+        <Table<SourceChange>
+          size="small"
+          loading={loading}
+          pagination={false}
+          rowKey="version"
+          dataSource={changes}
+          onRow={(change) => ({
+            onClick: () => open(change),
+            className: change.previous ? "viewtab-row" : undefined,
+            title: change.previous ? `Compare with ${change.previous}` : undefined,
+          })}
+          columns={[
+            { title: "Version", dataIndex: "version", width: 260 },
+            {
+              title: "Change",
+              key: "change",
+              render: (_, { change, path }) => (
+                <>
+                  <Tag color={CHANGE_COLOR[change]}>{change}</Tag>
+                  {change === "moved" && <code>{path}</code>}
+                </>
+              ),
+            },
+          ]}
+        />
+      )}
+    </>
   );
 }
 
@@ -89,6 +161,7 @@ export function HistoryView({ tab }: { tab: ViewTab }) {
           />
         </Spin>
       )}
+      <SourceChanges tab={tab} releasesOnly={releasesOnly} />
     </div>
   );
 }

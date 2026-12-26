@@ -1,17 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Editor } from "@monaco-editor/react";
-import { KeyCode, type IPosition, type editor as MonacoEditor } from "monaco-editor/esm/vs/editor/editor.api.js";
-import { App, Button, Segmented, Spin } from "antd";
+import { editor as MonacoEditor, KeyCode, KeyMod, type IPosition } from "monaco-editor/esm/vs/editor/editor.api.js";
+import { App, Button, Dropdown, Segmented, Spin } from "antd";
 import type { CodeTab, Reveal, ViewKind } from "../tabs";
 import { nameIn } from "../tabs";
-import type { BlameResponse, ClassNames, SourceNamespace, VersionInfo } from "../types";
-import { fetchBlame, fetchBytecode, fetchSource, fetchTokens, fetchVersions, search } from "../api";
-import { messageOf } from "../util";
+import type { BlameResponse, ClassNames, MethodOverrides, SourceNamespace, VersionInfo } from "../types";
+import { fetchBlame, fetchBytecode, fetchOverrides, fetchSource, fetchTokens, fetchVersions, search } from "../api";
+import { messageOf, simpleClassName } from "../util";
 import { updateLink } from "../link";
 import { useOpenClass, useOpenView } from "../openClass";
 import type { SourceToken } from "../types";
-import { atEntry, awEntry, findTokenAtPosition, mixinEntry, revealToken, targetTitle, tokenTarget, type Target } from "../tokens";
+import { atEntry, awEntry, findTokenAtPosition, mixinEntry, parseTarget, revealToken, targetKey, targetTitle, tokenTarget, type Target } from "../tokens";
 import { Copyable, copyToClipboard } from "./Copyable";
+import { registerJavaFeatures } from "../monaco/java";
 import "../monaco/setup";
 
 /** Live view state read by Monaco context-menu actions (registered once, but must see current values). */
@@ -22,6 +23,13 @@ interface EditorContext {
   openDefinition: (target: Target | null) => void;
   openView: (kind: ViewKind, target: Target) => void;
   copy: (text: string, label: string, target: Target) => void;
+  showOverrides: (line: number) => void;
+}
+
+/** The methods to choose from, and the point of the window to show them at. */
+interface OverridesMenu extends MethodOverrides {
+  x: number;
+  y: number;
 }
 
 type Mode = "source" | "bytecode";
@@ -40,7 +48,7 @@ let blameDefault = false;
 const CLASS_VIEWS: { kind: ViewKind; label: string; title: string }[] = [
   { kind: "references", label: "References", title: "Who uses this class" },
   { kind: "hierarchy", label: "Hierarchy", title: "The supertypes and the subtypes" },
-  { kind: "history", label: "History", title: "The names of this class in every version" },
+  { kind: "history", label: "History", title: "The names of this class in every version, and the versions that changed it" },
 ];
 
 const EDITOR_OPTIONS = {
@@ -51,6 +59,9 @@ const EDITOR_OPTIONS = {
   fontSize: 13,
   tabSize: 3,
   automaticLayout: true,
+  glyphMargin: true,
+  // The outline knows the line of a declaration, not its body, so the sticky lines follow the indentation.
+  stickyScroll: { defaultModel: "indentationModel" },
 } as const;
 
 interface Props {
@@ -139,6 +150,84 @@ export function CodeView({ tab, active, onChange }: Props) {
     return () => controller.abort();
   }, [tab.version, className, namespace, mode]);
 
+  // --- the methods that override another one or that have an override ---
+
+  const [overrides, setOverrides] = useState<MethodOverrides[]>([]);
+  const [overridesMenu, setOverridesMenu] = useState<OverridesMenu | null>(null);
+  useEffect(() => {
+    setOverrides([]);
+    if (mode !== "source" || !className) return;
+    const controller = new AbortController();
+    fetchOverrides(tab.version, className.split("$")[0], namespace, controller.signal)
+      .then((r) => setOverrides(r.methods))
+      .catch(() => {
+        // The source has no arrows then.
+      });
+    return () => controller.abort();
+  }, [tab.version, className, namespace, mode]);
+
+  /** The methods with an arrow, by the line of the declaration. */
+  const overridesByLine = useMemo(() => {
+    const byKey = new Map(overrides.map((o) => [o.method, o]));
+    return new Map(
+      (tokens ?? []).flatMap((t) => {
+        const found = t.declaration && t.type === "method" && byKey.get(targetKey(tokenTarget(t)));
+        return found ? [[t.startLine, found] as const] : [];
+      }),
+    );
+  }, [overrides, tokens]);
+
+  useEffect(() => {
+    if (!codeEditor || !overridesByLine.size) return;
+    const collection = codeEditor.createDecorationsCollection(
+      [...overridesByLine].map(([line, { overrides: up, overriddenBy: down }]) => ({
+        range: { startLineNumber: line, startColumn: 1, endLineNumber: line, endColumn: 1 },
+        options: {
+          glyphMarginClassName: `override-glyph codicon codicon-${!down.length ? "arrow-up" : !up.length ? "arrow-down" : "unfold"}`,
+          glyphMarginHoverMessage: {
+            value: [up.length && `Overrides ${up.length}`, down.length && `Overridden by ${down.length}`].filter(Boolean).join(", "),
+          },
+        },
+      })),
+    );
+    const mouseUp = codeEditor.onMouseUp((e) => {
+      const { clientX, clientY } = e.event.browserEvent;
+      if (e.target.type !== MonacoEditor.MouseTargetType.GUTTER_GLYPH_MARGIN || !e.event.leftButton) return;
+      chooseOverride(e.target.position.lineNumber, clientX, clientY);
+    });
+    return () => {
+      collection.clear();
+      mouseUp.dispose();
+    };
+  }, [codeEditor, overridesByLine]);
+
+  const chooseOverride = (line: number, x: number, y: number) => {
+    const method = overridesByLine.get(line);
+    if (!method) return;
+    const all = [...method.overrides, ...method.overriddenBy];
+    if (all.length === 1) openDefinition(parseTarget(all[0]));
+    // The click that ends the press would close a menu that is open by then.
+    else window.setTimeout(() => setOverridesMenu({ ...method, x, y }));
+  };
+
+  const showOverrides = (line: number) => {
+    if (!codeEditor) return;
+    if (!overridesByLine.has(line)) {
+      message.info("This line declares no method that overrides another one or that has an override");
+      return;
+    }
+    const box = codeEditor.getContainerDomNode().getBoundingClientRect();
+    const at = codeEditor.getScrolledVisiblePosition({ lineNumber: line, column: 1 });
+    chooseOverride(line, box.left + (at?.left ?? 0), box.top + (at ? at.top + at.height : 0));
+  };
+
+  // The hover text and the outline.
+  useEffect(() => {
+    if (!codeEditor || !tokens) return;
+    const features = registerJavaFeatures(codeEditor, tokens);
+    return () => features.dispose();
+  }, [codeEditor, tokens]);
+
   // Monaco actions are registered once on mount; keep the current view state in a ref they can read.
   const ctx: EditorContext = {
     active,
@@ -147,6 +236,7 @@ export function CodeView({ tab, active, onChange }: Props) {
     openDefinition,
     openView: (kind, target) => openView({ kind, target, version: tab.version, namespace }),
     copy: (text, label, target) => void copy(text, label, target),
+    showOverrides,
   };
   const ctxRef = useRef(ctx);
   ctxRef.current = ctx;
@@ -304,6 +394,17 @@ export function CodeView({ tab, active, onChange }: Props) {
           />
           <Button
             size="small"
+            disabled={mode !== "source" || !tokens?.length}
+            title="The methods and the fields of this class (Ctrl+F12)"
+            onClick={() => {
+              codeEditor?.focus();
+              codeEditor?.trigger("toolbar", "class_structure", undefined);
+            }}
+          >
+            Structure
+          </Button>
+          <Button
+            size="small"
             type={blameOn ? "primary" : "default"}
             disabled={mode !== "source"}
             title="The version that last changed each line"
@@ -379,6 +480,19 @@ export function CodeView({ tab, active, onChange }: Props) {
                   },
                 });
                 editor.addAction({
+                  id: "method_overrides",
+                  label: "Overridden and Overriding Methods",
+                  contextMenuGroupId: "navigation",
+                  contextMenuOrder: 1.5,
+                  run: () => ctxRef.current.showOverrides(editor.getPosition()?.lineNumber ?? 0),
+                });
+                editor.addAction({
+                  id: "class_structure",
+                  label: "Class Structure",
+                  keybindings: [KeyMod.CtrlCmd | KeyCode.F12],
+                  run: () => editor.trigger("structure", "editor.action.quickOutline", undefined),
+                });
+                editor.addAction({
                   id: "view_inheritance",
                   label: "View Inheritance Hierarchy",
                   contextMenuGroupId: "navigation",
@@ -438,6 +552,47 @@ export function CodeView({ tab, active, onChange }: Props) {
               }}
             />
           </Spin>
+        )}
+        {overridesMenu && (
+          <Dropdown
+            open
+            trigger={["click"]}
+            onOpenChange={(open) => !open && setOverridesMenu(null)}
+            menu={{
+              className: "overrides-menu",
+              onClick: ({ key }) => {
+                setOverridesMenu(null);
+                openDefinition(parseTarget(key));
+              },
+              items: [
+                { label: "Overrides", keys: overridesMenu.overrides },
+                { label: "Overridden by", keys: overridesMenu.overriddenBy },
+              ].flatMap(({ label, keys }) =>
+                keys.length === 0
+                  ? []
+                  : {
+                      type: "group" as const,
+                      key: label,
+                      label: `${label} (${keys.length})`,
+                      children: keys.map((key) => {
+                        const { className: owner } = parseTarget(key);
+                        return {
+                          key,
+                          title: key,
+                          label: (
+                            <>
+                              {simpleClassName(owner)} <span className="dim">{owner.slice(0, Math.max(0, owner.lastIndexOf("/")))}</span>
+                            </>
+                          ),
+                        };
+                      }),
+                    },
+              ),
+            }}
+          >
+            {/* antd shows no menu at an element without a size. */}
+            <span style={{ position: "fixed", left: overridesMenu.x, top: overridesMenu.y, width: 1, height: 1 }} />
+          </Dropdown>
         )}
       </div>
     </div>

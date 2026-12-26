@@ -304,6 +304,49 @@ class SyntheticPipelineTest {
     }
 
     @Test
+    fun `the versions with another source file of a class are listed`() = served {
+        suspend fun changes(name: String, vararg params: Pair<String, Any>) =
+            api("history/source", "q" to name, *params).json().items("changes").map { "${it.text("change")} ${it.text("previous")} ${it.text("version")}" }
+
+        val entity = "net/minecraft/world/entity"
+        assertEquals(listOf("added null $OLD", "modified $OLD $NEW"), changes("$entity/Entity"))
+        assertEquals(listOf("added null $OLD", "modified $OLD $NEW"), changes("$entity/Entity\$Pose"), "a nested class is in the file of its outer class")
+        assertEquals(listOf("added null $OLD"), changes("$entity/LivingEntity"))
+        assertEquals(listOf("added $OLD $NEW"), changes("net/minecraft/entity/MobEntity", "namespace" to "yarn"))
+        assertEquals(listOf("added null $NEW"), changes("$entity/Entity", "from" to NEW))
+        assertEquals(emptyList(), changes("$entity/Nobody"))
+        assertEquals(HttpStatusCode.NotFound, api("history/source", "q" to "$entity/Entity", "from" to "0.0").status)
+    }
+
+    @Test
+    fun `the changed files carry their line counts on request`() = served {
+        suspend fun entity(vararg params: Pair<String, Any>) = api("diff/files", "from" to OLD, "to" to NEW, *params).json()
+            .getValue("files").jsonObject.items("modified").single { it.text("path").endsWith("/Entity.java") }
+        val counted = entity("lines" to true)
+        assertEquals("2" to "2", counted.text("linesAdded") to counted.text("linesRemoved"))
+        assertEquals(counted - "linesAdded" - "linesRemoved", entity().toMap())
+    }
+
+    @Test
+    fun `an override leads to its declaration and shares its callers`() = served {
+        val entity = "net/minecraft/world/entity"
+        val tick = api("overrides/$NEW/$entity/Entity").json().items("methods").single()
+        assertEquals("$entity/Entity:tick:()V", tick.text("method"))
+        assertEquals("[\"$entity/LivingEntity:tick:()V\"]", tick.getValue("overriddenBy").toString())
+        val yarn = api("overrides/$NEW/net/minecraft/entity/LivingEntity", "namespace" to "yarn").json().items("methods").single()
+        assertEquals("[\"net/minecraft/entity/Entity:tick:()V\"]", yarn.getValue("overrides").toString())
+        assertEquals(HttpStatusCode.NotFound, api("overrides/$NEW/$entity/Nobody").status)
+
+        suspend fun callers(key: String, overrides: Boolean) = api("references/$NEW", "q" to key, "overrides" to overrides).json()
+            .items("results").single().items("references").map { "${it.text("ownerSimple")}.${it.text("member")} via ${it.text("via")}" }
+        assertEquals(emptyList(), callers("$entity/LivingEntity:tick:()V", overrides = false))
+        assertEquals(
+            listOf("Entity.<init> via $entity/Entity", "LivingEntity.tick via $entity/Entity"),
+            callers("$entity/LivingEntity:tick:()V", overrides = true),
+        )
+    }
+
+    @Test
     fun `imports, annotations and static scopes are tokens`() = served {
         val tokens = api("tokens/net/minecraft/world/entity/LivingEntity", "version" to NEW, "namespace" to "mojmap")
             .json().getValue("tokens").jsonArray.map { it.jsonObject }

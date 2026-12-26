@@ -174,6 +174,8 @@ anchors and `fabric.mod.json` constraints are out of scope.
 - `file`: exact or prefix source path filter. Takes precedence over `path`.
 - `function`, `context`, `limit`: read only when `format=patch`/`git`, with the same meaning as on
   the patch endpoint.
+- `lines` (default `false`): with `format=json`, adds `linesAdded` and `linesRemoved` to each modified
+  file. Use it to find the files with the largest changes.
 - An unknown version returns `404`. A version without the namespace returns `422`.
 - `format`: `json` (default), `patch`, `git`. Use `json` for which source files changed, `patch` or
   `git` for raw unified diff text.
@@ -242,6 +244,17 @@ anchors and `fabric.mod.json` constraints are out of scope.
   over which versions.
 - `/history` reads the mapping index, which holds declarations. `/exists` reads the version's jar.
   When the two disagree, the jar is right: it is the artifact the mod runs against.
+
+## Versions that changed a source file
+
+`GET /api/v1/history/source?q={class}&namespace={namespace}&from={version}&to={version}&releasesOnly={bool}&includeVariants={bool}`
+
+- `q` (required, one): a class. A nested class answers for the file of its outer class. `namespace`:
+  `yarn` or `mojmap`. The other parameters have the same meaning as on `/history`.
+- Returns `{query, namespace, versions, changes[]}`, oldest first. Each change is
+  `{version, previous, change, path}`, and `change` is `added`, `modified`, `moved` or `removed`.
+- `previous` and `version` are the `from` and the `to` for `/diff/patch?file={path}`.
+- An unknown class gives an empty `changes`. A version without sources in the namespace is left out.
 
 ## Compare
 
@@ -316,11 +329,21 @@ anchors and `fabric.mod.json` constraints are out of scope.
   `isInterface`, `isAbstract`; each edge is `{parent, child}`. `java/lang/Object` is omitted. `404`
   when the class or the version's named jar is absent.
 
+## Overrides
+
+`GET /api/v1/overrides/{version}/{className}?namespace={namespace}`
+
+- Returns `{version, class, namespace, methods[]}`. Each method is `{method, overrides[], overriddenBy[]}`,
+  all as `owner:name:descriptor` with the nearest first. The nested classes are in the answer too.
+- A method without relatives is left out, and so are the methods of the JDK, such as `toString`.
+- The two keys can have different descriptors: the answer names the methods of the source, not the bridges
+  of the compiler.
+
 ## References
 
-- `GET /api/v1/references/{version}?q={key}&namespace={namespace}&to={version}&releasesOnly={bool}&includeVariants={bool}&depth={n}`
+- `GET /api/v1/references/{version}?q={key}&namespace={namespace}&to={version}&releasesOnly={bool}&includeVariants={bool}&depth={n}&overrides={bool}`
 - `POST /api/v1/references/{version}` with
-  `{"namespace", "targets": [...], "to", "releasesOnly", "includeVariants", "depth"}` for larger
+  `{"namespace", "targets": [...], "to", "releasesOnly", "includeVariants", "depth", "overrides"}` for larger
   batches. `QUERY` works on the same path with the same body.
 - `q` (required, repeatable): a class internal name
   (`net/minecraft/world/level/block/Block`) or a member key `owner:name:descriptor`. Up to 25 per
@@ -344,6 +367,9 @@ anchors and `fabric.mod.json` constraints are out of scope.
 - `via` names the subtype that the call instruction names as the owner. `via` is null when the
   instruction names the declaring class. **Write `@At(target = ...)` with the class in `via`**, because
   Mixin compares the owner of the instruction.
+- `overrides` (default `false`): also counts the calls of every method that the target overrides or that
+  overrides it. Use it for "what can run this method": `Creeper:tick:()V` has no caller of its own, because
+  the game calls `Entity:tick:()V`. `via` then names the class of the call.
 - `to`: the far end of a version range whose near end is `{version}`. Either bound may be the older
   one. Omit it to ask one version. The range is not capped; what is capped, at 25, is how many of its
   versions the prebuilt reference index does not cover, because each of those costs a jar scan.

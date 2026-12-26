@@ -5,6 +5,7 @@ import xyz.nikitacartes.mappinglens.db.JarContents
 import xyz.nikitacartes.mappinglens.model.HierarchyEdge
 import xyz.nikitacartes.mappinglens.model.HierarchyNode
 import xyz.nikitacartes.mappinglens.model.HierarchyResponse
+import xyz.nikitacartes.mappinglens.model.OverridesResponse
 import org.objectweb.asm.Opcodes
 
 /**
@@ -22,6 +23,18 @@ class HierarchyService(private val jars: JarContents) {
             else computeHierarchy({ reader.get(versionId, it) }, versionId, namespace, className)
         }
     }
+
+    /**
+     * What the methods of [className] and of its nested classes override and what overrides them. One
+     * answer therefore covers a source file. Returns null without the class or a jar.
+     */
+    fun overrides(versionId: String, className: String, namespace: String): OverridesResponse? =
+        jars.declarations(namespace).use { reader ->
+            if (!reader.available(versionId) || reader.get(versionId, className) == null) return null
+            val overrides = Overrides({ reader.get(versionId, it) }, jars.methodAccess(versionId, namespace))
+            val nested = jars.names(versionId)?.classes.orEmpty().mapNotNull { it.name(namespace) }.filter { it.startsWith("$className$") }
+            OverridesResponse(versionId, className, namespace, (listOf(className) + nested.sorted()).flatMap(overrides::of))
+        }
 
     companion object {
         private fun supertypes(decl: ClassDecl): List<String> =

@@ -311,6 +311,18 @@ kbd {
   text-decoration: underline;
 }
 
+.override-glyph {
+  color: var(--method);
+  cursor: pointer;
+}
+.override-glyph:hover {
+  color: var(--accent);
+}
+.overrides-menu {
+  max-height: 50vh;
+  overflow: auto;
+}
+
 /* ---- history and mixin validation tabs ---- */
 .viewtab {
   height: 100%;
@@ -326,6 +338,9 @@ kbd {
   flex-wrap: wrap;
   gap: 0.75rem;
   margin-bottom: 0.75rem;
+}
+.viewtab-next {
+  margin-top: 1.5rem;
 }
 .viewtab-row {
   cursor: pointer;
@@ -438,6 +453,9 @@ b.renamed {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.filerow b {
+  font-weight: 400;
+}
 .filerow:hover {
   background: var(--bg-elev-2);
 }
@@ -464,6 +482,12 @@ b.renamed {
   min-height: 0;
   display: flex;
   flex-direction: column;
+}
+.compare-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 6px 8px;
 }
 /* The editor takes the height below the switch. */
 .compare-patch > section {

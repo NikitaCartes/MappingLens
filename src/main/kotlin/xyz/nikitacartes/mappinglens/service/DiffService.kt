@@ -255,17 +255,42 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         accessChanged = accessChanged,
     )
 
-    fun diffFiles(from: String, to: String, namespace: String, pathPrefix: String?): FileDiffResponse {
+    /** The changed source files. [lines] also counts the changed lines of each file, for which it reads the files. */
+    fun diffFiles(from: String, to: String, namespace: String, pathPrefix: String?, lines: Boolean = false): FileDiffResponse {
         val index = file.index()
         val pairing = pairing(index, from, to)
             ?: return FileDiffResponse(from, to, namespace, FileDiff(emptyList(), emptyList(), emptyList()))
         val mappingType = if (namespace == "mojmap") "mojmap" else "yarn"
         val changes = changedSources(index, from, to, mappingType, pathPrefix, orNull = false).orEmpty()
         fun paths(changeType: String) = changes.filter { it.changeType == changeType }.map { it.path }
-        return FileDiffResponse(
-            from, to, namespace,
-            FileDiff(paths("added"), paths("removed"), paths("modified").map { fileChange(it, pairing, mappingType) }),
-        )
+        val modified = paths("modified").map { fileChange(it, pairing, mappingType) }
+        val counted = if (!lines) modified else withSources(from, to, mappingType) { read ->
+            modified.parallelStream().map { file ->
+                val (old, new) = read(file.path, true, true)
+                if (old == null || new == null) return@map file
+                val diff = lineDiff(wholeFile(old), wholeFile(new)) { it }
+                file.copy(linesAdded = diff.count { it.kind == DiffLineKind.NEW }, linesRemoved = diff.count { it.kind == DiffLineKind.OLD })
+            }.toList()
+        }
+        return FileDiffResponse(from, to, namespace, FileDiff(paths("added"), paths("removed"), counted))
+    }
+
+    /**
+     * Opens the source jars of the two versions one time for all the files that [block] reads. The
+     * function that [block] gets takes a path and whether each of the two versions has the file. A
+     * file that a version does not have reads as empty, and one that it cannot read as null.
+     */
+    private fun <T> withSources(
+        from: String, to: String, mappingType: String, block: (read: (String, Boolean, Boolean) -> Pair<String?, String?>) -> T,
+    ): T = SourceJarReader(config, from, mappingType).use { fromReader ->
+        SourceJarReader(config, to, mappingType).use { toReader ->
+            block { path, inFrom, inTo ->
+                Pair(
+                    if (inFrom) readSource(fromReader, from, mappingType, path) else "",
+                    if (inTo) readSource(toReader, to, mappingType, path) else "",
+                )
+            }
+        }
     }
 
     fun diffPatch(
@@ -283,24 +308,19 @@ class DiffService(private val file: IndexFile, private val config: AppConfig? = 
         val normalizedFunction = functionFilter?.normalizeFunctionFilter()?.takeIf { it.isNotBlank() }
         val candidates = changedSources(file.index(), from, to, mappingType, normalizedPath).orEmpty()
         val selectedFiles = candidates.take(limit)
-        // Open each decompiled source JAR once for the whole iteration to avoid re-opening
-        // jar per file (a single diff/patch call can touch hundreds of files).
-        val patches = SourceJarReader(config, from, mappingType).use { fromReader ->
-            SourceJarReader(config, to, mappingType).use { toReader ->
-                selectedFiles.parallelStream().map { file ->
-                    val oldSource = if (file.changeType == "added") "" else readSource(fromReader, from, mappingType, file.path)
-                    val newSource = if (file.changeType == "removed") "" else readSource(toReader, to, mappingType, file.path)
-                    PatchFileChange(file.path, file.changeType) to if (oldSource == null || newSource == null) "" else buildFilePatch(
-                        path = file.path,
-                        changeType = file.changeType,
-                        oldSource = oldSource,
-                        newSource = newSource,
-                        functionName = normalizedFunction,
-                        contextLines = contextLines,
-                        ignoreWhitespace = ignoreWhitespace,
-                    )
-                }.toList()
-            }
+        val patches = withSources(from, to, mappingType) { read ->
+            selectedFiles.parallelStream().map { file ->
+                val (oldSource, newSource) = read(file.path, file.changeType != "added", file.changeType != "removed")
+                PatchFileChange(file.path, file.changeType) to if (oldSource == null || newSource == null) "" else buildFilePatch(
+                    path = file.path,
+                    changeType = file.changeType,
+                    oldSource = oldSource,
+                    newSource = newSource,
+                    functionName = normalizedFunction,
+                    contextLines = contextLines,
+                    ignoreWhitespace = ignoreWhitespace,
+                )
+            }.toList()
         }.filter { (_, patch) -> patch.isNotBlank() }
 
         return PatchDiffResponse(
