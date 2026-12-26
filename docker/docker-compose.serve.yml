@@ -13,8 +13,10 @@ services:
       # The heap, at least 512m. More heap gives longer caches, because their entry limits follow it.
       SERVE_MEMORY: 2g
     volumes:
-      # The exported folder. The server writes nothing.
+      # The exported folder. The server does not write to it.
       - /path/to/export:/data:ro
+      # The request log, see "Request log" in SERVICE.md.
+      - requests:/requests
     restart: unless-stopped
 
   # The static bundle plus the nginx that proxies /api to the service above.
@@ -27,3 +29,6 @@ services:
     depends_on:
       - mappinglens
     restart: unless-stopped
+
+volumes:
+  requests:

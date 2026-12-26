@@ -21,6 +21,9 @@ FROM alpine:3
 RUN apk add --no-cache git && git config --system --add safe.directory '*'
 COPY --from=java /java /opt/java
 COPY --from=mappinglens-build /src/build/libs/mappinglens-all.jar /opt/mappinglens/mappinglens.jar
+COPY docker/top-requests.sh /opt/
+# The volume of the request log gets the owner of this folder.
+RUN sed -i 's/\r$//' /opt/top-requests.sh && chmod +x /opt/top-requests.sh && install -d -o 1000 -g 1000 /requests
 
 ENV PATH=/opt/java/bin:$PATH \
     MAPPINGLENS_DB_PATH=/data/index/mappinglens.db \
@@ -28,6 +31,7 @@ ENV PATH=/opt/java/bin:$PATH \
     MAPPINGLENS_YARN_REPO=/data/repos/yarn \
     MAPPINGLENS_MOJMAP_REPO=/data/repos/mojmap \
     MAPPINGLENS_MCMETA_REPO=/data/mcmeta \
+    MAPPINGLENS_REQUEST_LOG=/requests \
     PORT=8080 \
     SERVE_MEMORY=2g \
     SERVE_JAVA_OPTS=

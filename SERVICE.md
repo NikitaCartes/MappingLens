@@ -305,6 +305,9 @@ because only the indexer reads them.
 The heap of the second server is 2 GB (`SERVE_MEMORY`). A computer with 1 GB of memory is enough for a few
 clients when `SERVE_MEMORY` is `512m`.
 
+The [request log](#request-log) of the second server is in the volume `requests`, and `/opt/top-requests.sh`
+reads it there.
+
 `export` packs the store before it copies, so `KEEP_FILES_DAYS` can stay empty. When the first computer
 answers no requests, set `SERVE` to `false` there.
 
