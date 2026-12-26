@@ -59,6 +59,9 @@ class Exporter(private val config: AppConfig) {
         )
         // New deltas take four minutes for mcmeta and save a sixth of its size. A later export adds a small pack.
         if (isNew) git("-C", to.toString(), "-c", "pack.threads=4", "-c", "pack.windowMemory=512m", "repack", "-a", "-d", "-q", "-F", "--window=50", "--depth=50")
+        // nginx serves the repositories as files. A git client then reads the branches, the tags and the packs from
+        // the lists that this command writes.
+        git("-C", to.toString(), "update-server-info")
     }
 
     private fun git(vararg args: String) {

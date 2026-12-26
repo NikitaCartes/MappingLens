@@ -266,8 +266,8 @@ takes the last commit of that branch.
 ### Two servers
 
 One computer can build the data, and another one can answer the requests. The second one needs
-4.3 GB of disk for 555 versions, 3 GB of memory, no GitCraft and no internet connection. The two have no
-connection to each other: the second one runs from a copy of a folder.
+4.3 GB of disk for 555 versions, 3 GB of memory and no GitCraft. Only the certificate for HTTPS needs the
+internet. The two have no connection to each other: the second one runs from a copy of a folder.
 
 1. On the first computer, export the data. The run takes about 15 minutes the first time and about one
    minute later. A server can answer meanwhile.
@@ -283,8 +283,10 @@ connection to each other: the second one runs from a copy of a folder.
    rsync -a --delete /path/to/data/export/ user@second:/path/to/export/
    ```
 
-3. On the second computer, set the path in `docker/docker-compose.serve.yml`. Then start the server. After
-   a later copy, run the same command with `restart mappinglens` in place of `up -d --build`.
+3. On the second computer, set the two paths and the domain in `docker/docker-compose.serve.yml`. The domain
+   has to point to this computer, and the ports 80 and 443 have to be open. Caddy gets the certificate and
+   renews it. Then start the server. After a later copy, run the same command with `restart mappinglens` in
+   place of `up -d --build`.
 
    ```sh
    docker compose -f docker/docker-compose.serve.yml up -d --build
@@ -295,7 +297,7 @@ connection to each other: the second one runs from a copy of a folder.
 | `index/mappinglens-index.db`       | The index                                                     |
 | `index/mappinglens-resources.db`   | The index of the resources                                    |
 | `index/mappinglens-jars.db`        | The [pack](#packs) with the classes and the sources           |
-| `repos/yarn`, `repos/mojmap`       | Bare git repositories of the sources, which `blame` reads     |
+| `repos/yarn`, `repos/mojmap`       | Bare git repositories of the sources, for `blame` and `git fetch` |
 | `mcmeta/`                          | A bare clone of `misode/mcmeta` for the resource explorer     |
 
 The second server gives the same answers as the first one. Without `mcmeta/`, the resource explorer
@@ -310,6 +312,35 @@ reads it there.
 
 `export` packs the store before it copies, so `KEEP_FILES_DAYS` can stay empty. When the first computer
 answers no requests, set `SERVE` to `false` there.
+
+The way in from the internet is HTTPS on port 443. The ports 3000 and 8080 have no encryption, so only the
+second computer itself reaches them. For a server in a home network alone, remove the service `https` and
+the `127.0.0.1:` in front of the two ports.
+
+### Fetching the sources
+
+The second server also serves the source repositories, for `git clone` and `git fetch`. nginx serves
+them as files. No git program runs on the server, and a push is not possible.
+
+1. Clone `mojmap` or `yarn`.
+
+   ```sh
+   git clone --mirror https://mappinglens.example.com/git/mojmap
+   ```
+
+2. After a later export, fetch the new versions in the clone.
+
+   ```sh
+   git fetch --prune
+   ```
+
+The history changes. When Yarn for a version is published, the commit of this version and all later
+commits get new ids, and their tags move. A mirror follows on its own. In a clone with a working tree, run
+`git fetch --tags --force`, then `git reset --hard origin/master`. The reset discards local changes.
+
+The server answers without a git program, so `--depth` and `--filter` do not work. A full clone takes 34 MB
+for `mojmap` and 55 MB for `yarn`. Git for Windows prints `unable to unlink` a few times during the first
+clone. The clone is complete nevertheless.
 
 ---
 

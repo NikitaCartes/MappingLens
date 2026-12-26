@@ -12,6 +12,12 @@ From 13.9 on, an update needs manual steps only when its section has the part "U
   copy of the folder and needs neither GitCraft nor the artifact store.
 - `docker/docker-compose.serve.yml` and `docker/Dockerfile.serve` run the server alone, from that folder.
 - `SERVE=false` makes the first container build the data without a server.
+- The second server serves the source repositories for `git clone` and `git fetch`, under `/git/mojmap` and
+  `/git/yarn`. They are read-only.
+- `docker/docker-compose.serve.yml` has HTTPS, with a certificate that Caddy gets and renews. Without it, only
+  the second computer itself reaches the ports of the explorer and the API.
+- nginx reads the address of the client from `X-Forwarded-For` when an HTTPS proxy is in front, so the rate limit
+  still counts each client.
 
 ## [16.8]
 

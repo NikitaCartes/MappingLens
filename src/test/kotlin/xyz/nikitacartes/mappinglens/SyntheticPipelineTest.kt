@@ -554,15 +554,18 @@ class SyntheticPipelineTest {
             }
             return answers
         }
-        repeat(2) {
+        repeat(2) { run ->
             StorePacker(own.config).run(deleteAfter = null, list = null)
             Exporter(own.config).run(target)
+            // nginx serves the repositories as files, and a git client reads the tags from this one.
+            assertEquals(run == 1, "refs/tags/later" in Files.readString(target.resolve("repos/yarn/info/refs")))
             val expected = answers(own.config)
             assertEquals(emptyList(), expected.filter { "\"error\"" in it })
             assertEquals(expected, answers(replica))
             // The second export takes over what a later run changed.
             own.rebuildYarn(NEW, 2, "LivingEntity" to "BreathingEntity")
             ingest(own)
+            ProcessBuilder("git", "-C", own.config.sources.yarnRepo, "tag", "-f", "later").start().waitFor()
         }
         assertEquals(setOf("index", "repos", "mcmeta"), Files.list(target).use { all -> all.map { it.name }.toList().toSet() })
     }
