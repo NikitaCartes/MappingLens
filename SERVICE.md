@@ -266,7 +266,7 @@ takes the last commit of that branch.
 ### Two servers
 
 One computer can build the data, and another one can answer the requests. The second one needs
-4.3 GB of disk for 555 versions, 3 GB of memory and no GitCraft. Only the certificate for HTTPS needs the
+5 GB of disk for 555 versions, 3 GB of memory and no GitCraft. Only the certificate for HTTPS needs the
 internet. The two have no connection to each other: the second one runs from a copy of a folder.
 
 1. On the first computer, export the data. The run takes about 15 minutes the first time and about one
@@ -307,8 +307,8 @@ because only the indexer reads them.
 The heap of the second server is 2 GB (`SERVE_MEMORY`). A computer with 1 GB of memory is enough for a few
 clients when `SERVE_MEMORY` is `512m`.
 
-The [request log](#request-log) of the second server is in the volume `requests`, and `/opt/top-requests.sh`
-reads it there.
+The [request log](#request-log) and the [feedback](#feedback) of the second server are in the volume `requests`.
+`/opt/top-requests.sh` reads the log there.
 
 `export` packs the store before it copies, so `KEEP_FILES_DAYS` can stay empty. When the first computer
 answers no requests, set `SERVE` to `false` there.

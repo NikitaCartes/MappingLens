@@ -17,7 +17,7 @@ services:
     volumes:
       # The exported folder. The server does not write to it.
       - /path/to/export:/data:ro
-      # The request log, see "Request log" in SERVICE.md.
+      # The request log and feedback.jsonl, see "Request log" and "Feedback" in SERVICE.md.
       - requests:/requests
     restart: unless-stopped
 
