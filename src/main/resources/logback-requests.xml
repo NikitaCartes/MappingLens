@@ -1,4 +1,5 @@
-<!-- The configuration of `serve` when MAPPINGLENS_REQUEST_LOG names a folder: logback.xml and one file for each day. -->
+<!-- The configuration of `serve` when MAPPINGLENS_REQUEST_LOG names a folder: logback.xml, one file for each day, and
+     one file with the feedback. The limits of /feedback keep that file at a few megabytes a day, so nothing deletes it. -->
 <configuration>
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
@@ -16,10 +17,19 @@
             <pattern>%d{yyyy-MM-dd'T'HH:mm:ss.SSS}\t%msg%n</pattern>
         </encoder>
     </appender>
+    <appender name="FEEDBACK" class="ch.qos.logback.core.FileAppender">
+        <file>${MAPPINGLENS_REQUEST_LOG}/feedback.jsonl</file>
+        <encoder>
+            <pattern>%msg%n</pattern>
+        </encoder>
+    </appender>
     <root level="INFO">
         <appender-ref ref="STDOUT"/>
     </root>
     <logger name="requests" level="INFO">
         <appender-ref ref="REQUESTS"/>
+    </logger>
+    <logger name="feedback" level="INFO">
+        <appender-ref ref="FEEDBACK"/>
     </logger>
 </configuration>

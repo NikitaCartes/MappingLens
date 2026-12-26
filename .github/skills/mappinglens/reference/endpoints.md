@@ -538,6 +538,17 @@ Optional. A deployment without an mcmeta clone answers every one of these `404 r
   version MappingLens indexes may still carry no resource data. `/tree` then answers
   `404 version_not_found`, which is a different code from `resources_disabled`.
 
+## Feedback
+
+`POST /api/v1/feedback` with body `{feature, reason, explanation, example}` stores a wish or a bug report on the
+server and answers `204` without a body. `feature`, `reason` and `explanation` are text. `example` is the wanted
+answer, as JSON of any shape or as text. All four are required, and an empty one answers `400 invalid_body`.
+
+- Ask the user before each request. `SKILL.md` has the steps and an example.
+- One client can send 5 requests an hour, and all clients together 100 a day. After that the answer is `429`. A
+  request with an error counts too.
+- One entry can have up to 20,000 characters.
+
 ## Meta / health
 
 `GET /health` answers `{status, version, versions, latestRelease, indexedAt}`, or `503` when the index is not

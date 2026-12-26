@@ -412,6 +412,10 @@ The texture kept one content over 88 versions, so the whole history is three row
 ]}
 ```
 
+## `POST /feedback`
+
+`204` without a body.
+
 ## Errors
 
 ```json

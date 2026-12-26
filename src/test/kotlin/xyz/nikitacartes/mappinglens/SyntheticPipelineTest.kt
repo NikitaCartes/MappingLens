@@ -364,6 +364,36 @@ class SyntheticPipelineTest {
     }
 
     @Test
+    fun `feedback goes to its log, and one client cannot use up the limit of all`() {
+        val lines = ListAppender<ILoggingEvent>().apply { start() }
+        val logger = LoggerFactory.getLogger("feedback") as Logger
+        logger.addAppender(lines)
+        val good = """{"feature":"a\nb","reason":"r","explanation":"e","example":{"class":"a/B"}}"""
+        served {
+            suspend fun send(address: String, body: String) = client.post("/api/v1/feedback") {
+                header("X-Real-IP", address); contentType(ContentType.Application.Json); setBody(body)
+            }.status
+            assertEquals(HttpStatusCode.NoContent, send("10.1.0.1", good))
+            for (bad in listOf(
+                "text", good.replace("\"r\"", "\" \""), good.replace("{\"class\":\"a/B\"}", "null"), good.replace("a/B", "B".repeat(20_000)),
+            )) assertEquals(HttpStatusCode.BadRequest, send("10.1.0.1", bad), bad.take(100))
+            repeat(100) { assertEquals(HttpStatusCode.TooManyRequests, send("10.1.0.1", good)) }
+            assertEquals(HttpStatusCode.NoContent, send("10.1.0.2", good))
+            // Many addresses together reach the limit of all.
+            val answers = (3..120).map { send("10.1.0.$it", good) }
+            assertEquals(100 - 6, answers.count { it == HttpStatusCode.NoContent })
+        }
+        logger.detachAppender(lines)
+        assertEquals(1 + 1 + 94, lines.list.size)
+        val line = lines.list.first().formattedMessage
+        assertTrue('\n' !in line, line)
+        val entry = Json.parseToJsonElement(line).jsonObject
+        assertEquals(listOf("time", "feature", "reason", "explanation", "example"), entry.keys.toList())
+        assertEquals("a\nb", entry.text("feature"))
+        assertEquals("a/B", entry.getValue("example").jsonObject.text("class"))
+    }
+
+    @Test
     fun `the request log holds the endpoint, the parameters and the time`() {
         val lines = ListAppender<ILoggingEvent>().apply { start() }
         val logger = LoggerFactory.getLogger("requests") as Logger

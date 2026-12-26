@@ -3,6 +3,15 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [16.7]
+
+The index is the same, so no reindex is needed.
+
+### Added
+- `POST /api/v1/feedback` stores a wish or a bug report: `{feature, reason, explanation, example}`. The entries go to
+  `feedback.jsonl` beside the request log. One client can send 5 an hour, and all clients together 100 a day.
+- The skill tells an agent to look back after the work, and to send what was missing when the user agrees.
+
 ## [16.6]
 
 The format of the index is the same. The sources need a new build with GitCraft from `21w11a` on, see below.

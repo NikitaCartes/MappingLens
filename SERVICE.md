@@ -220,6 +220,26 @@ requests and the most frequent ones of the last 7 days. Another number of days c
 docker compose -f docker/docker-compose.yml exec mappinglens /opt/top-requests.sh
 ```
 
+### Feedback
+
+`POST /api/v1/feedback` takes a wish or a bug report. The [skill](.github/skills/mappinglens/SKILL.md) tells an
+agent to look back after the work, to ask the user, and to send what was missing. The body has four required
+fields:
+
+| Field         | Contents                                                                    |
+|---------------|-----------------------------------------------------------------------------|
+| `feature`     | The missing function, or the bug                                            |
+| `reason`      | The task that needs it, and what the task costs without it                  |
+| `explanation` | How it works. For a bug, the request and what is wrong in its answer        |
+| `example`     | The answer as it should look, with real data. Any JSON                      |
+
+The server adds the time and writes one line of JSON to `feedback.jsonl`, in the folder of the
+[request log](#request-log). Nothing deletes this file. Without the folder, the line goes to the output of
+`serve` alone. The address of the client is not in the file.
+
+One client address can send 5 requests an hour, and all clients together 100 a day. One entry can have up to
+20,000 characters. A restart of `serve` resets the limits.
+
 ---
 
 ## Docker
@@ -249,7 +269,7 @@ build context for both images is the project root, and volumes are declared in t
 | `mcmeta/`                          | Clone of `misode/mcmeta`, unless `MCMETA_BRANCHES` is empty     |
 | `state/`                           | Update-cycle markers, including the store snapshot `store.files` and the list of the packed files `packed.files` |
 | `gradle/`                          | Gradle home for the GitCraft runs                               |
-| `requests/`                        | The [request log](#request-log)                                 |
+| `requests/`                        | The [request log](#request-log) and the [feedback](#feedback)   |
 
 `docker/entrypoint.sh` cycle, every `UPDATE_INTERVAL_SECONDS`:
 
@@ -317,6 +337,12 @@ takes the last commit of that branch.
 Base prefix: `/api/v1`. Every endpoint is `GET` unless noted. `{className...}` and `{name...}` are
 catch-all segments: the remaining path joins into a class internal name. A class name can have slashes
 or dots everywhere, and `Outer.Inner` names a nested class.
+
+### Feedback endpoint
+
+| Endpoint                | Description                                                                              |
+|-------------------------|------------------------------------------------------------------------------------------|
+| `POST /api/v1/feedback` | Stores a wish or a bug report, see [Feedback](#feedback); `204`, or `429` over the limit |
 
 ### Meta (not rate-limited)
 
@@ -717,7 +743,7 @@ When no clone is configured, or its index was never built, every endpoint answer
 - **`hasMojmap`** is also true on unobfuscated releases: the jar already carries Mojang's names, so
   `obfuscated` and `mojmap` return the same name there.
 - **Rate limit:** 200 requests per 60 seconds on `/api/v1` for each client address; meta endpoints are
-  not limited. Behind a proxy the address comes from `X-Real-IP`, which the server reads only when the
+  not limited. `/feedback` has a [limit of its own](#feedback). Behind a proxy the address comes from `X-Real-IP`, which the server reads only when the
   peer has a loopback or private address.
 - **Caching:** a successful `GET` under `/api/v1` carries `Cache-Control: public, max-age=3600`,
   because an index run changes the answers. `/resources/file` carries a month and `immutable`.

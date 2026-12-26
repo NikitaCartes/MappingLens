@@ -42,7 +42,12 @@ import java.nio.file.Paths
 import java.time.Duration
 import kotlin.concurrent.thread
 import kotlin.system.exitProcess
+import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
+
+private val FEEDBACK = RateLimitName("feedback")
+private val FEEDBACK_OF_ALL = RateLimitName("feedback-of-all")
 
 fun main(args: Array<String>) {
     // First non-flag token is the subcommand; default to "serve" so bare invocation still serves.
@@ -187,6 +192,13 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
             // Without a key, all clients share one bucket and one busy client locks the others out.
             requestKey { call -> clientAddress(call) }
         }
+        // Each call writes to the disk of the server.
+        register(FEEDBACK) {
+            rateLimiter(limit = 5, refillPeriod = 1.hours)
+            requestKey { call -> clientAddress(call) }
+        }
+        // All clients together, because one client can have many addresses.
+        register(FEEDBACK_OF_ALL) { rateLimiter(limit = 100, refillPeriod = 1.days) }
     }
 
     // Clients and CDNs cache successful /api/v1 responses for an hour. Only 2xx (or default-200, where
@@ -277,6 +289,7 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
             bodyHashRoutes(bodyHashService, versionService)
             validateRoutes(validateService, versionService)
             resourceRoutes(resourceService)
+            rateLimit(FEEDBACK) { rateLimit(FEEDBACK_OF_ALL) { feedbackRoutes() } }
         }
 
         get("/") {

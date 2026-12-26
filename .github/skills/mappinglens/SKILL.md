@@ -49,8 +49,9 @@ anchors and `fabric.mod.json` constraints are out of scope.
    when source is missing or instruction-level detail is required.
 5. URL-encode query parameters and slash-containing path values. Keep JVM-style slash-separated
    class names unless the calling tool requires escaping.
-6. Treat every endpoint as read-only. Do not assume every Minecraft version or namespace is indexed.
-   Handle `404` and empty results explicitly.
+6. Treat every endpoint as read-only, except `/feedback`. Do not assume every Minecraft version or
+   namespace is indexed. Handle `404` and empty results explicitly.
+7. When the work is done, go through [Feedback](#feedback).
 
 ## Recipe: update a mod to a new version
 
@@ -93,6 +94,7 @@ All paths take the `/api/v1` prefix unless noted.
   `GET /health` (program version, indexed versions, latest release, last index run; not rate-limited), `/openapi.yaml`,
   `/openapi.json`, `/docs`. Probe features via `/resources/versions`
   (`404 resources_disabled` when disabled).
+- **Feedback**: `POST /feedback` (a wish or a bug, see [Feedback](#feedback)).
 
 The resource endpoints are optional and answer `404 resources_disabled` on a deployment that carries
 no mcmeta clone. Their version ids are mcmeta's own (`26.3-snapshot-9`), and a MappingLens version id
@@ -133,3 +135,38 @@ version whose yarn build is new. `/resources/file` is the exception at a month.
   flag: `limit` cuts each bucket while `summary` counts the whole diff.
 - Do not fabricate mappings when MappingLens returns no result. Say that no indexed result was found
   and suggest a broader query.
+
+## Feedback
+
+After the work, look back at the requests to MappingLens. Which function was missing? Which answer was
+wrong? Which question took many requests? When there is nothing to report, skip this section.
+
+1. Write one entry for each wish or bug, with these four fields:
+   - `feature`: the missing function, or the bug.
+   - `reason`: the task that needs it, and what the task costs without it.
+   - `explanation`: how it works, with the parameters and the special cases. For a bug, the request that
+     was sent and what is wrong in its answer.
+   - `example`: the answer as it should look, as JSON with real data.
+2. Leave out the project of the user: no names, no paths, no code.
+3. Show the entries to the user and ask whether to send them. **Without a yes, send nothing.**
+4. Send each entry on its own to `POST /api/v1/feedback`. The answer `204` means that the server has it.
+
+```json
+{
+  "feature": "GET /hierarchy/{version}/{className} takes `to` and answers for a range of versions",
+  "reason": "A port from 1.20.2 to 1.21.2 has to know where the superclass of Boat changed. Today that takes one request for each version.",
+  "explanation": "With `to`, the answer has one span for each run of versions with the same superclass, oldest first. `releasesOnly` works as in /exists.",
+  "example": {
+    "class": "net/minecraft/world/entity/vehicle/Boat",
+    "namespace": "mojmap",
+    "spans": [
+      {"from": "1.20.2", "to": "1.20.2", "superclass": "net/minecraft/world/entity/Entity"},
+      {"from": "1.20.3", "to": "1.21.1", "superclass": "net/minecraft/world/entity/vehicle/VehicleEntity"},
+      {"from": "1.21.2", "to": "1.21.2", "superclass": "net/minecraft/world/entity/vehicle/AbstractBoat"}
+    ]
+  }
+}
+```
+
+One client can send 5 entries an hour, each with up to 20,000 characters. After a `429`, do not try again.
+Tell the user which entries were not sent.

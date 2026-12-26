@@ -3,12 +3,23 @@ package xyz.nikitacartes.mappinglens.model
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 
 @Serializable
 data class ApiError(
     val error: String,
     val message: String,
     val status: Int,
+)
+
+/** What a client misses in the service, or a bug. */
+@Serializable
+data class Feedback(
+    val feature: String,
+    val reason: String,
+    val explanation: String,
+    /** The answer that the client wants, with real data. */
+    val example: JsonElement,
 )
 
 @Serializable

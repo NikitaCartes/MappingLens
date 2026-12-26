@@ -19,6 +19,7 @@ tags:
   - name: Exists
   - name: Validate
   - name: Resources
+  - name: Feedback
   - name: Health
   - name: Docs
 paths:
@@ -1545,6 +1546,31 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/ResourcesDisabled"
+  /api/v1/feedback:
+    post:
+      tags: [Feedback]
+      summary: Send a wish or a bug report
+      description: >
+        Stores the body in a file on the server. One client can send 5 requests an hour, and all clients
+        together 100 a day. A request with an error counts too.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/Feedback"
+      responses:
+        "204":
+          description: The server has the feedback.
+        "400":
+          description: >
+            A field is missing or empty, or the feedback has more than 20,000 characters (`invalid_body`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiError"
+        "429":
+          description: The limit is reached. The header `Retry-After` holds the seconds until the next request.
   /health:
     get:
       tags: [Health]
@@ -1684,6 +1710,21 @@ components:
           type: string
         status:
           type: integer
+    Feedback:
+      type: object
+      required: [feature, reason, explanation, example]
+      properties:
+        feature:
+          type: string
+          description: The missing function, or the bug.
+        reason:
+          type: string
+          description: The task that needs it, and what the task costs without it.
+        explanation:
+          type: string
+          description: How it works. For a bug, the request and what is wrong in its answer.
+        example:
+          description: The answer as it should look, with real data. Any JSON.
     HealthResponse:
       type: object
       required: [status, version, versions, latestRelease, indexedAt]
