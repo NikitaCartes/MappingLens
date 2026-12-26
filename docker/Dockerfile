@@ -34,7 +34,7 @@ ADD --keep-git-dir=true --chown=1000:1000 ${GITCRAFT_REPO}#${GITCRAFT_REF} /opt/
 
 COPY --from=mappinglens-build /src/build/libs/mappinglens-all.jar /opt/mappinglens/mappinglens.jar
 COPY docker/presets /opt/presets
-COPY docker/entrypoint.sh docker/recommit.sh /opt/
+COPY docker/entrypoint.sh docker/recommit.sh docker/top-requests.sh /opt/
 RUN sed -i 's/\r$//' /opt/*.sh && chmod +x /opt/*.sh
 
 # MappingLens reads every path from the environment; the config file only adds the version
@@ -46,6 +46,7 @@ ENV MAPPINGLENS_DB_PATH=/data/index/mappinglens.db \
     MAPPINGLENS_INTERMEDIARY=/opt/mappings/intermediary/mappings \
     MAPPINGLENS_UNOBFUSCATED_INTERMEDIARY=/opt/mappings/relativity-intermediary/mappings \
     MAPPINGLENS_MCMETA_REPO=/data/mcmeta \
+    MAPPINGLENS_REQUEST_LOG=/data/requests \
     MCMETA_URL=https://github.com/misode/mcmeta \
     MCMETA_BRANCHES="assets diff registries atlas" \
     MCMETA_FTS=all \

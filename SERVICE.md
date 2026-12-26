@@ -198,6 +198,28 @@ jar or a new intermediary file makes the next run read the version again. `index
 For production, deploy `dist/` as static files and proxy `/api` to a running `serve`. Set `X-Real-IP`
 in the proxy to the client address, or all clients share one rate limit.
 
+### Request log
+
+`serve` writes one line for each request to its output. When `MAPPINGLENS_REQUEST_LOG` names a folder, the same
+lines go to `requests-<date>.tsv` in that folder. The container writes them to `/data/requests`. The files stay
+for 90 days and take 500 MB at most. The health check is left out.
+
+| Column       | Contents                                                                                 |
+|--------------|------------------------------------------------------------------------------------------|
+| Time         | The end of the request, in the time zone of the server                                   |
+| Milliseconds | From the start of the request until the answer is sent                                   |
+| Status       | The HTTP status                                                                          |
+| Endpoint     | The method and the path of the route, for example `GET /api/v1/versions/{version}`       |
+| URL          | The path with the parameters, as the client sent it                                      |
+| Body         | The size of the body and its first 500 characters, for `POST` and `QUERY`                |
+
+The address of the client is not in the log. This command shows the endpoints by their total time, the slowest
+requests and the most frequent ones of the last 7 days. Another number of days can follow the name.
+
+```sh
+docker compose -f docker/docker-compose.yml exec mappinglens /opt/top-requests.sh
+```
+
 ---
 
 ## Docker
@@ -227,6 +249,7 @@ build context for both images is the project root, and volumes are declared in t
 | `mcmeta/`                          | Clone of `misode/mcmeta`, unless `MCMETA_BRANCHES` is empty     |
 | `state/`                           | Update-cycle markers, including the store snapshot `store.files` and the list of the packed files `packed.files` |
 | `gradle/`                          | Gradle home for the GitCraft runs                               |
+| `requests/`                        | The [request log](#request-log)                                 |
 
 `docker/entrypoint.sh` cycle, every `UPDATE_INTERVAL_SECONDS`:
 
@@ -271,6 +294,7 @@ of unbuildable versions has not changed, the GitCraft run is skipped.
 | `MCMETA_FTS`              | `all`                              | Resource full-text tables: `all`, `content` or `none`            |
 | `MCMETA_URL`              | `https://github.com/misode/mcmeta` | Where the clone comes from                                       |
 | `PORT`                    | `8080`                             | `serve` port                                                     |
+| `MAPPINGLENS_REQUEST_LOG` | `/data/requests`                   | Folder of the [request log](#request-log); empty writes no files |
 | `MAPPINGLENS_*`           | paths under `/data`                | Same variables as outside the container                          |
 | `GITCRAFT_JAVA_OPTS`      | none                               | JVM options for the GitCraft run                                 |
 | `INDEX_JAVA_OPTS`         | none                               | JVM options for `index`                                          |

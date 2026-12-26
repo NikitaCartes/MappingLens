@@ -16,7 +16,6 @@ import io.ktor.server.application.*
 import io.ktor.server.engine.*
 import io.ktor.server.netty.*
 import io.ktor.server.plugins.*
-import io.ktor.server.plugins.calllogging.*
 import io.ktor.server.plugins.contentnegotiation.*
 import io.ktor.server.plugins.cors.routing.*
 import io.ktor.server.plugins.ratelimit.*
@@ -46,13 +45,17 @@ import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.seconds
 
 fun main(args: Array<String>) {
-    val log = LoggerFactory.getLogger("xyz.nikitacartes.mappinglens.Application")
     // First non-flag token is the subcommand; default to "serve" so bare invocation still serves.
     val (command, rest) = if (args.isNotEmpty() && !args[0].startsWith("-")) {
         args[0] to args.copyOfRange(1, args.size)
     } else {
         "serve" to args
     }
+    // logback reads this property when the program asks for the first logger.
+    if (command == "serve" && !System.getenv("MAPPINGLENS_REQUEST_LOG").isNullOrBlank()) {
+        System.setProperty("logback.configurationFile", "logback-requests.xml")
+    }
+    val log = LoggerFactory.getLogger("xyz.nikitacartes.mappinglens.Application")
     when (command) {
         "index" -> runIndex(rest, log)
         "index-resources" -> runIndexResources(rest, log)
@@ -169,7 +172,7 @@ fun Application.module(appConfig: AppConfig, includeDocs: Boolean = true) {
         })
     }
 
-    install(CallLogging)
+    installRequestLog()
     install(CORS) {
         anyHost()
         allowMethod(HttpMethod.Get)

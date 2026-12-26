@@ -1,5 +1,8 @@
 package xyz.nikitacartes.mappinglens
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -21,6 +24,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.io.CleanupMode
 import org.junit.jupiter.api.io.TempDir
+import org.slf4j.LoggerFactory
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.NEW
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.OLD
 import xyz.nikitacartes.mappinglens.SyntheticStore.Companion.PLAIN
@@ -314,6 +318,34 @@ class SyntheticPipelineTest {
         repeat(200) { ask("10.0.0.1") }
         assertEquals(HttpStatusCode.TooManyRequests, ask("10.0.0.1"))
         assertEquals(HttpStatusCode.NotFound, ask("10.0.0.2"))
+    }
+
+    @Test
+    fun `the request log holds the endpoint, the parameters and the time`() {
+        val lines = ListAppender<ILoggingEvent>().apply { start() }
+        val logger = LoggerFactory.getLogger("requests") as Logger
+        logger.addAppender(lines)
+        served {
+            client.get("/health")
+            api("references/$NEW", "q" to "a/Logged:b", "depth" to 2)
+            send("exists/$NEW", """{"members":["a/Logged\tTab"]}""")
+            client.get("/api/v1/versions/logged")
+            client.get("/logged")
+        }
+        logger.detachAppender(lines)
+        // Another test can run at the same time, so only the requests of this one count.
+        val logged = lines.list.map { it.formattedMessage.split('\t') }.filter { "ogged" in it.toString() }
+        assertTrue(logged.all { it.size == 5 && it[0].toLong() >= 0 }, "$logged")
+        assertEquals(
+            listOf(
+                listOf("200", "GET /api/v1/references/{version}", "/api/v1/references/$NEW?q=a%2FLogged%3Ab&depth=2", ""),
+                listOf("200", "POST /api/v1/exists/{version}", "/api/v1/exists/$NEW", "29 bytes: ExistsRequest(namespace=mojmap, members=[a/Logged Tab])"),
+                listOf("404", "GET /api/v1/versions/{version}", "/api/v1/versions/logged", ""),
+                listOf("404", "GET unknown", "/logged", ""),
+            ),
+            logged.map { it.drop(1) },
+        )
+        assertTrue(lines.list.none { "/health" in it.formattedMessage })
     }
 
     @Test

@@ -64,6 +64,7 @@ services:
       #   /data/index           mappinglens-index.db, mappinglens-resources.db and the packs
       #   /data/mcmeta          clone of misode/mcmeta, when MCMETA_BRANCHES is set
       #   /data/state           update markers
+      #   /data/requests        one file for each day with every request, see "Request log" in SERVICE.md
       #   /data/gradle          gradle home for the GitCraft runs
       # - /path/to/artifact-store:/data/artifact-store
     restart: unless-stopped

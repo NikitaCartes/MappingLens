@@ -3,6 +3,20 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [16.3]
+
+The API and the indexes are the same, so no reindex is needed.
+
+### Added
+- `serve` writes one line for each request into a file for each day: the time, the milliseconds, the status, the
+  endpoint, the URL with the parameters, and the start of the body. `MAPPINGLENS_REQUEST_LOG` names the folder,
+  and an empty value writes no files. In the container the folder is `/data/requests`.
+- `/opt/top-requests.sh` in the container shows the endpoints by their total time, the slowest requests and the
+  most frequent ones.
+
+### Changed
+- The log of the server has the parameters of each request too, and it leaves out the health check.
+
 ## [16.2]
 
 The API and the indexes are the same, so no reindex is needed.
