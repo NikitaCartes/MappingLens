@@ -18,17 +18,19 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends git jq curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# Intermediary repositories. GitCraft reads intermediary from here instead of the GitHub API, and
+# MappingLens indexes the same tiny files. Both read the files out of the last commit, because the git
+# objects take a fraction of the space of a checkout. The entrypoint updates both repositories each cycle.
+# GitCraft downloads yarn from maven.fabricmc.net and from the RelativityMC maven.
+RUN git clone --bare --depth 1 https://github.com/FabricMC/intermediary /opt/mappings/intermediary \
+    && git clone --bare --depth 1 https://github.com/RelativityMC/intermediary /opt/mappings/relativity-intermediary \
+    && chown -R 1000:1000 /opt/mappings
+
+# ADD looks up the branch in every build. A RUN with git clone would stay in the build cache, and the
+# image would keep the old GitCraft after a new commit.
 ARG GITCRAFT_REPO=https://github.com/NikitaCartes-forks/GitCraft.git
 ARG GITCRAFT_REF=my-changes-v2
-RUN git clone --depth 1 --branch "${GITCRAFT_REF}" "${GITCRAFT_REPO}" /opt/gitcraft \
-    && chown -R 1000:1000 /opt/gitcraft
-
-# Intermediary repositories. GitCraft reads intermediary from these checkouts instead of the GitHub
-# API, and MappingLens indexes the same tiny files. The entrypoint updates both each cycle. GitCraft
-# downloads yarn from maven.fabricmc.net and from the RelativityMC maven.
-RUN git clone --depth 1 https://github.com/FabricMC/intermediary /opt/mappings/intermediary \
-    && git clone --depth 1 https://github.com/RelativityMC/intermediary /opt/mappings/relativity-intermediary \
-    && chown -R 1000:1000 /opt/mappings
+ADD --keep-git-dir=true --chown=1000:1000 ${GITCRAFT_REPO}#${GITCRAFT_REF} /opt/gitcraft
 
 COPY --from=mappinglens-build /src/build/libs/mappinglens-all.jar /opt/mappinglens/mappinglens.jar
 COPY docker/presets /opt/presets

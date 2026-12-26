@@ -1,6 +1,7 @@
 package xyz.nikitacartes.mappinglens.data
 
 import xyz.nikitacartes.mappinglens.RealDataTestConfig
+import xyz.nikitacartes.mappinglens.db.StoreFiles
 import xyz.nikitacartes.mappinglens.ingestion.CorrespondenceResolver
 import org.junit.jupiter.api.Assumptions.assumeTrue
 import org.junit.jupiter.api.Test
@@ -160,6 +161,35 @@ class GitCraftStoreTest {
         val s = GitCraftStore(tmp.resolve("artifact-store"), intermediary)
         assertEquals(intermediary.resolve("1_16_combat-0.tiny"), s.intermediaryTiny("1.16_combat-0"))
         assertEquals(listOf("1.16_combat-0", "1.16_combat-1"), s.versionIds().sorted())
+    }
+
+    @Test
+    fun `an intermediary repository without a working tree gives the same versions`(@TempDir tmp: Path) {
+        fun git(vararg args: String) {
+            val command = listOf("git", "-C", tmp.toString(), "-c", "user.name=test", "-c", "user.email=test@example.com") + args
+            val process = ProcessBuilder(command).redirectErrorStream(true).start()
+            val output = process.inputStream.readBytes().decodeToString()
+            check(process.waitFor() == 0) { "git ${args.joinToString(" ")} failed: $output" }
+        }
+        val mappings = Files.createDirectories(tmp.resolve("checkout/mappings"))
+        for (version in listOf("1_16_combat-0", "1.14 Pre-Release 1")) {
+            Files.writeString(mappings.resolve("$version.tiny"), "v1\tofficial\tintermediary\nCLASS\tdnv\tnet/minecraft/class_2248\n")
+        }
+        git("init", "checkout")
+        git("-C", "checkout", "-c", "core.autocrlf=false", "add", "-A")
+        git("-C", "checkout", "commit", "-m", "mappings")
+        git("clone", "--bare", "checkout", "bare")
+
+        val bare = tmp.resolve("bare/mappings")
+        val store = tmp.resolve("artifact-store")
+        val files = StoreFiles(store)
+        val s = GitCraftStore(store, bare)
+        assertEquals(listOf("1.14 Pre-Release 1", "1.16_combat-0"), s.versionIds().sorted())
+        for (version in s.versionIds()) {
+            assertEquals("net/minecraft/class_2248", s.parseUnified(version).single().intermediaryName)
+            val path = s.intermediaryTiny(version)!!
+            assertEquals(files.stamp(mappings.resolve(path.fileName)), files.stamp(path))
+        }
     }
 
     @Test

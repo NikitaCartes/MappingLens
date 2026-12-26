@@ -113,7 +113,7 @@ overridable through an environment variable.
 | `mappinglens.sources.artifact-store`                     | `data/artifact-store` | `MAPPINGLENS_ARTIFACT_STORE`            | Store root                                                                           |
 | `mappinglens.sources.yarn-repo`                          | `data/yarn`           | `MAPPINGLENS_YARN_REPO`                 | Yarn source (indexing only)                                                          |
 | `mappinglens.sources.mojmap-repo`                        | `data/mojmap`         | `MAPPINGLENS_MOJMAP_REPO`               | Mojmap source (indexing only)                                                        |
-| `mappinglens.sources.intermediary-mappings`              | `data/intermediary`   | `MAPPINGLENS_INTERMEDIARY`              | Intermediary source (indexing only)                                                  |
+| `mappinglens.sources.intermediary-mappings`              | `data/intermediary`   | `MAPPINGLENS_INTERMEDIARY`              | Folder `mappings` of the intermediary repository, which can be a bare clone (indexing only) |
 | `mappinglens.sources.unobfuscated-intermediary-mappings` | `""` (off)            | `MAPPINGLENS_UNOBFUSCATED_INTERMEDIARY` | Intermediary source for unobfuscated releases, a separate repository (indexing only) |
 | `mappinglens.search.max-results`                         | `200`                 | n/a                                     | Upper bound for the search `limit`                                                   |
 | `mappinglens.search.default-results`                     | `50`                  | n/a                                     | Default search `limit`                                                               |
@@ -215,7 +215,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 | `mappinglens` | `8080`: API and Swagger UI at `/docs` | `docker/Dockerfile`          |
 | `frontend`    | `3000`: UI                            | `docker/Dockerfile.frontend` |
 
-The API image carries the fat jar (JDK 21), GitCraft (JDK 25), checkouts of `FabricMC/intermediary`
+The API image carries the fat jar (JDK 21), GitCraft (JDK 25), bare clones of `FabricMC/intermediary`
 and `RelativityMC/intermediary`, and the GitCraft presets. The
 build context for both images is the project root, and volumes are declared in the compose file.
 
@@ -230,7 +230,7 @@ build context for both images is the project root, and volumes are declared in t
 
 `docker/entrypoint.sh` cycle, every `UPDATE_INTERVAL_SECONDS`:
 
-1. Updates the two checkouts of intermediary.
+1. Updates the two clones of intermediary.
 2. A new version in the Mojang manifest triggers the first preset `MAPPINGS` names. GitCraft builds
    everything missing from the store, which is also what fills an empty store.
 3. A published yarn build newer than the one in the store, or no yarn on disk, triggers the `yarn`
@@ -277,7 +277,8 @@ of unbuildable versions has not changed, the GitCraft run is skipped.
 | `SERVE_MEMORY`            | `8g`                               | Heap of `serve`, at least `1g`                                   |
 | `SERVE_JAVA_OPTS`         | none                               | More JVM options for `serve`                                     |
 
-The build args `GITCRAFT_REPO` and `GITCRAFT_REF` set where GitCraft comes from.
+The build args `GITCRAFT_REPO` and `GITCRAFT_REF` set where GitCraft comes from. Every build of the image
+takes the last commit of that branch.
 
 > On an empty volume, the first run builds every version from nothing and takes days, and `serve`
 > starts only once an index exists. Mount an existing artifact store over `/data/artifact-store` to

@@ -49,7 +49,7 @@ class StoreFiles(private val root: Path, private val packPaths: List<Path> = emp
     /** The names of the files and of the folders in [folder]. */
     fun names(folder: Path): Set<String> {
         val names = HashSet<String>()
-        if (folder.isDirectory()) Files.list(folder).use { all -> all.forEach { names += it.name } }
+        if (folder.isDirectory()) Files.list(folder).use { all -> all.forEach { names += it.name } } else names += committed(folder).keys
         key(folder)?.let { key -> packs.forEach { names += it.list(key); names += it.folders(key) } }
         return names
     }
@@ -63,7 +63,10 @@ class StoreFiles(private val root: Path, private val packPaths: List<Path> = emp
 
     /** The identity of a file. GitCraft puts the ids of the inputs in the name, and a pack keeps the size. */
     fun stamp(path: Path): String =
-        "${path.name}|${if (Files.exists(path)) Files.size(path) else packs.firstNotNullOf { it.size(key(path)!!) }}"
+        "${path.name}|" + when {
+            Files.exists(path) -> Files.size(path)
+            else -> packs.firstNotNullOfOrNull { key(path)?.let(it::size) } ?: committed(path.parent).getValue(path.name)
+        }
 
     /**
      * Opens the jar at [path] for one request, which closes it. A second file of the same jar stays open
@@ -85,7 +88,21 @@ class StoreFiles(private val root: Path, private val packPaths: List<Path> = emp
     fun read(path: Path): ByteArray = try {
         Files.readAllBytes(path)
     } catch (e: NoSuchFileException) {
-        packed(path)?.read("") ?: throw e
+        packed(path)?.read("") ?: git(path.parent.parent, "cat-file", "blob", "HEAD:${path.parent.name}/${path.name}") ?: throw e
+    }
+
+    private val committedFolders = ConcurrentHashMap<Path, Map<String, Long>>()
+
+    /** The files of [folder] with their sizes in the last commit of a git repository that has no working tree. */
+    private fun committed(folder: Path): Map<String, Long> = committedFolders.computeIfAbsent(folder) {
+        git(folder.parent, "ls-tree", "-l", "HEAD", "${folder.name}/")?.decodeToString().orEmpty().lines().filter { it.isNotEmpty() }
+            .associate { it.substringAfterLast('/') to it.substringBefore('\t').substringAfterLast(' ').toLong() }
+    }
+
+    private fun git(repository: Path?, vararg args: String): ByteArray? {
+        if (repository == null || !Files.exists(repository.resolve("HEAD"))) return null
+        val process = ProcessBuilder("git", "-C", repository.toString(), *args).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+        return process.inputStream.readBytes().takeIf { process.waitFor() == 0 }
     }
 
     private fun packed(path: Path): Jar? = key(path)?.let { key -> packs.firstNotNullOfOrNull { it.open(key) } }

@@ -3,7 +3,7 @@
 # and the search index in step with upstream.
 #
 # One cycle:
-#   1. Update the two intermediary checkouts.
+#   1. Update the two intermediary repositories.
 #   2. New Minecraft version -> build mojmap, without waiting for yarn.
 #   3. Yarn missing or older than the published build -> build yarn.
 #   4. Index what the artifact store gained or changed since the last successful index. An update of
@@ -157,18 +157,14 @@ serve_restart() {
 	serve_start
 }
 
-# The checkouts are read-only data, so a hard reset is always correct and cannot conflict.
+# The repositories have no working tree: GitCraft and the indexer read the files out of the last commit.
 update_checkout() {
-	if git -C "$1" fetch --quiet --depth 1 origin HEAD 2>/dev/null; then
-		git -C "$1" reset --quiet --hard FETCH_HEAD
-	else
-		log "fetch failed for $1"
-	fi
+	git -C "$1" fetch --quiet --depth 1 origin "+HEAD:$(git -C "$1" symbolic-ref HEAD)" 2>/dev/null || log "fetch failed for $1"
 }
 
 # One hash over the branches of the four mapping repositories. Any commit in them can unblock a version
-# whose yarn build failed, and a commit on a version branch never moves the checked-out HEAD, so the
-# branches are read with ls-remote.
+# whose yarn build failed, and a commit on a version branch never moves HEAD, so the branches are read
+# with ls-remote.
 checkout_fingerprint() {
 	{
 		for checkout in $CHECKOUTS; do git -C "$checkout" ls-remote --heads origin; done
@@ -204,8 +200,11 @@ store_state() {
 		cat "$PACKED" 2>/dev/null
 		find -H "$MAPPINGLENS_ARTIFACT_STORE/mappings" "$MAPPINGLENS_ARTIFACT_STORE/mc-versions" \
 			"$MAPPINGLENS_ARTIFACT_STORE/decompiled" "$MAPPINGLENS_ARTIFACT_STORE/remapped-mc" \
-			"$MAPPINGLENS_INTERMEDIARY" "$MAPPINGLENS_UNOBFUSCATED_INTERMEDIARY" \
 			-type f \( -name '*.tiny' -o -name '*.jar' \) -printf '%p %s\n' 2>/dev/null
+		for checkout in $CHECKOUTS; do
+			git -C "$checkout" ls-tree -l HEAD mappings/ |
+				awk -F'\t' -v root="$checkout" '{ n = split($1, field, " "); print root "/" $2 " " field[n] }'
+		done
 	} | sort -u
 }
 

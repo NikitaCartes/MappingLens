@@ -110,7 +110,7 @@ HOCON-файл `application.conf` создаётся из встроенного
 | `mappinglens.sources.artifact-store`                     | `data/artifact-store` | `MAPPINGLENS_ARTIFACT_STORE`            | Корень стора                                                                              |
 | `mappinglens.sources.yarn-repo`                          | `data/yarn`           | `MAPPINGLENS_YARN_REPO`                 | Источник Yarn (только индексация)                                                         |
 | `mappinglens.sources.mojmap-repo`                        | `data/mojmap`         | `MAPPINGLENS_MOJMAP_REPO`               | Источник Mojmap (только индексация)                                                       |
-| `mappinglens.sources.intermediary-mappings`              | `data/intermediary`   | `MAPPINGLENS_INTERMEDIARY`              | Источник Intermediary (только индексация)                                                 |
+| `mappinglens.sources.intermediary-mappings`              | `data/intermediary`   | `MAPPINGLENS_INTERMEDIARY`              | Папка `mappings` репозитория intermediary, подходит и bare-клон (только индексация) |
 | `mappinglens.sources.unobfuscated-intermediary-mappings` | `""` (выкл.)          | `MAPPINGLENS_UNOBFUSCATED_INTERMEDIARY` | Источник Intermediary для unobfuscated-релизов, отдельный репозиторий (только индексация) |
 | `mappinglens.search.max-results`                         | `200`                 | —                                       | Верхняя граница `limit` для поиска                                                        |
 | `mappinglens.search.default-results`                     | `50`                  | —                                       | `limit` по умолчанию                                                                      |
@@ -211,7 +211,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 | `mappinglens` | `8080` — API и Swagger UI на `/docs` | `docker/Dockerfile`          |
 | `frontend`    | `3000` — UI                          | `docker/Dockerfile.frontend` |
 
-В образе API: fat jar (JDK 21), GitCraft (JDK 25), чекауты `FabricMC/intermediary` и
+В образе API: fat jar (JDK 21), GitCraft (JDK 25), bare-клоны `FabricMC/intermediary` и
 `RelativityMC/intermediary`, пресеты GitCraft. Контекст
 сборки у обоих образов — корень проекта, тома объявлены в compose-файле.
 
@@ -226,7 +226,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 
 Цикл `docker/entrypoint.sh`, интервал `UPDATE_INTERVAL_SECONDS`:
 
-1. Обновляет два чекаута intermediary.
+1. Обновляет два клона intermediary.
 2. Новая версия в манифесте Mojang запускает первый пресет из `MAPPINGS`. GitCraft собирает всё,
    чего нет в сторе, этим же заполняется и пустой стор.
 3. Опубликованный билд yarn выше того, что лежит в сторе, либо его отсутствие на диске запускает
@@ -273,7 +273,8 @@ docker compose -f docker/docker-compose.yml up -d --build
 | `SERVE_MEMORY`            | `8g`                               | Куча `serve`, не меньше `1g`                                      |
 | `SERVE_JAVA_OPTS`         | —                                  | Остальные опции JVM для `serve`                                   |
 
-Build-args `GITCRAFT_REPO` и `GITCRAFT_REF` указывают, откуда брать GitCraft.
+Build-args `GITCRAFT_REPO` и `GITCRAFT_REF` указывают, откуда брать GitCraft. Каждая сборка образа берёт
+последний коммит этой ветки.
 
 > На пустом томе первый прогон строит все версии с нуля и занимает дни, `serve` поднимется только
 > после появления индекса. Готовый артефакт-стор монтируется поверх `/data/artifact-store`.

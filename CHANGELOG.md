@@ -3,6 +3,17 @@
 Notable, externally-visible changes to the MappingLens API. Format follows
 [Keep a Changelog](https://keepachangelog.com/).
 
+## [16.2]
+
+The API and the indexes are the same, so no reindex is needed.
+
+### Fixed
+- A build of the image takes the last commit of GitCraft. Before, the build cache of Docker kept the old one.
+
+### Changed
+- The image holds the two intermediary repositories without a checkout, and the indexer reads the files out of
+  git. GitCraft needs the commit `a78ba3b` or a later one for this.
+
 ## [16.1]
 
 Only the explorer changed. The API and the indexes are the same, and the old links to the explorer still work.
