@@ -91,6 +91,9 @@ All paths take the `/api/v1` prefix unless noted.
 - **Meta**: `/versions`, `/versions/{version}`, and without the prefix `/health`, `/openapi.yaml`,
   `/openapi.json`, `/docs`.
 - **Feedback**: `POST /feedback` (a wish or a bug, see [Feedback](#feedback)).
+- **Git**, without the prefix: `git clone` of `/git/mojmap` or `/git/yarn` gets the sources of all versions, with
+  one tag for each version. Prefer a clone when the task reads many files. A server without an export has no
+  `/git/`.
 
 The resource endpoints answer `404 resources_disabled` on a deployment without an mcmeta clone.
 

@@ -4,7 +4,7 @@ info:
   description: Search, index, diff, translate and inspect Minecraft mappings across Yarn, Mojmap and Intermediary namespaces.
   version: "@version@"
 servers:
-  - url: http://localhost:8080
+  - url: /
 tags:
   - name: Versions
   - name: Search

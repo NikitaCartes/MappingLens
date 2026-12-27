@@ -342,6 +342,19 @@ Git на сервере не запускается, поэтому `--depth` и
 `mojmap` и 55 МБ для `yarn`. Git для Windows при первом клоне несколько раз пишет `unable to unlink`, но клон
 получается полным.
 
+### Скилл для агентов
+
+Обозреватель отдаёт скилл из `.github/skills` по адресу `/skill.md`. nginx подставляет в текст адрес сервера,
+поэтому сохранённый файл править не нужно. Два справочных файла лежат по адресам `/reference/endpoints.md` и
+`/reference/responses.md`, скилл на них ссылается.
+
+```sh
+curl --create-dirs -o ~/.claude/skills/mappinglens/SKILL.md https://mappinglens.example.com/skill.md
+```
+
+Обозреватель передаёт API и пути `/health`, `/docs`, `/openapi.yaml` и `/openapi.json`, потому что скилл их
+называет.
+
 ---
 
 ## Эндпоинты

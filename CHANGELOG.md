@@ -16,6 +16,8 @@ From 13.9 on, an update needs manual steps only when its section has the part "U
   `/git/yarn`. They are read-only.
 - `docker/docker-compose.serve.yml` has HTTPS, with a certificate that Caddy gets and renews. Without it, only
   the second computer itself reaches the ports of the explorer and the API.
+- The explorer serves the skill for coding agents at `/skill.md`, with the address of the server in it. It also
+  passes `/health`, `/docs`, `/openapi.yaml` and `/openapi.json` on to the API.
 - nginx reads the address of the client from `X-Forwarded-For` when an HTTPS proxy is in front, so the rate limit
   still counts each client.
 

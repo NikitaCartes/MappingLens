@@ -342,6 +342,19 @@ The server answers without a git program, so `--depth` and `--filter` do not wor
 for `mojmap` and 55 MB for `yarn`. Git for Windows prints `unable to unlink` a few times during the first
 clone. The clone is complete nevertheless.
 
+### The skill for coding agents
+
+The explorer serves the skill of `.github/skills` at `/skill.md`. nginx writes the address of the server into the
+text, so the saved file needs no change. The two reference files are at `/reference/endpoints.md` and
+`/reference/responses.md`, and the skill links to them.
+
+```sh
+curl --create-dirs -o ~/.claude/skills/mappinglens/SKILL.md https://mappinglens.example.com/skill.md
+```
+
+The explorer also passes `/health`, `/docs`, `/openapi.yaml` and `/openapi.json` on to the API, because the skill
+names them.
+
 ---
 
 ## Endpoints
