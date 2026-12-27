@@ -12,6 +12,9 @@ The address holds the state of the page: the version, the search, the open tab w
 compared pair or the resource. A copied link opens the same view. The other tabs live in the session
 storage of the browser.
 
+Back and Forward of the browser go from view to view: another class, tab, page, file or version. A typed search
+and a moved cursor are no steps of their own.
+
 "/" and Ctrl+K go to the search. The arrow keys walk through the results, and Enter opens the first one.
 
 The buttons above the source open the references, the hierarchy and the history of the class. The context

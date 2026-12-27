@@ -5,6 +5,11 @@ Notable, externally-visible changes to the MappingLens API. Format follows
 
 From 13.9 on, an update needs manual steps only when its section has the part "Upgrading".
 
+## [16.8]
+
+### Fixed
+- Back and Forward of the browser go from view to view in the explorer. Before, Back left the page.
+
 ## [16.7]
 
 ### Added

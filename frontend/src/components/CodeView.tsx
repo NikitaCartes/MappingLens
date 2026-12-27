@@ -279,6 +279,7 @@ export function CodeView({ tab, active, onChange }: Props) {
     const line = reveal.line ?? token?.startLine;
     if (!line) return;
     revealed.current = reveal;
+    if (reveal.back && codeEditor.getPosition()?.lineNumber === line) return;
     // A new editor does not know its height yet. It would then put the line at the top edge, where the
     // sticky lines cover it.
     codeEditor.layout();

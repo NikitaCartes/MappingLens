@@ -9,6 +9,8 @@ export interface Reveal {
   targets?: Partial<Record<SourceNamespace, Target>>;
   /** Show the first use of this target inside that declaration instead. */
   use?: Target;
+  /** Back brought the tab up. The source keeps its place when the cursor is on `line` already. */
+  back?: boolean;
 }
 
 export interface CodeTab {

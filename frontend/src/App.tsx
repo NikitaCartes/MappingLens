@@ -12,7 +12,7 @@ import type {
 } from "./types";
 import { Sidebar, type Mode } from "./components/Sidebar";
 import { StartPage } from "./components/StartPage";
-import { readLink, updateLink } from "./link";
+import { readLink, startStep, updateLink, useRestore } from "./link";
 import { OpenClassProvider, type OpenClassRequest, type OpenCompareRequest, type OpenViewRequest } from "./openClass";
 import { classKey, nameIn, sameClass, tabLabel, VIEW_KINDS, type CodeTab, type Tab, type ViewKind, type ViewTab } from "./tabs";
 import { parseTarget, targetKey, targetTitle } from "./tokens";
@@ -27,13 +27,14 @@ const ReferencesView = lazy(() => import("./components/ReferencesView").then((m)
 const ResourcesView = lazy(() => import("./components/ResourcesView").then((m) => ({ default: m.ResourcesView })));
 const ValidateView = lazy(() => import("./components/ValidateView").then((m) => ({ default: m.ValidateView })));
 
-function useDebounced<T>(value: T, ms: number): T {
+/** `value` after a pause of `ms`, and a function that sets the result at once. */
+function useDebounced<T>(value: T, ms: number) {
   const [debounced, setDebounced] = useState(value);
   useEffect(() => {
     const id = window.setTimeout(() => setDebounced(value), ms);
     return () => window.clearTimeout(id);
   }, [value, ms]);
-  return debounced;
+  return [debounced, setDebounced] as const;
 }
 
 function pickDefaultVersion(versions: VersionInfo[]): string | undefined {
@@ -73,7 +74,9 @@ function withClass(prev: Tab[], req: OpenClassRequest & { version: string; names
     return { tabs: [...prev, tab], key: tab.key };
   }
   // The position is found in the source, in the namespace the request names it in.
-  const shown = reveal ? { ...open, reveal, bytecode: false, namespace: reveal.targets?.[open.namespace] ? open.namespace : namespace } : open;
+  const shown = reveal
+    ? { ...open, reveal, bytecode: reveal.back && open.bytecode, namespace: reveal.targets?.[open.namespace] ? open.namespace : namespace }
+    : open;
   return { tabs: prev.map((t) => (t === open ? shown : t)), key: open.key };
 }
 
@@ -93,14 +96,20 @@ function initialTabs(link: URLSearchParams): { tabs: Tab[]; key?: string } {
   } catch {
     // Storage is blocked or holds something else. The address still opens the active tab.
   }
+  const opened = withLink(tabs, link);
+  return { ...opened, key: opened.key ?? tabs[0]?.key };
+}
+
+/** `prev` with the tab open that the address names, and the key of this tab. */
+function withLink(prev: Tab[], link: URLSearchParams, back?: boolean): { tabs: Tab[]; key?: string } {
   const target = link.get("target");
   const version = link.get("tabVersion") ?? link.get("version");
-  if (!target || !version) return { tabs, key: tabs[0]?.key };
+  if (!target || !version) return { tabs: prev };
   const namespace: SourceNamespace = (link.get("tabNs") ?? link.get("ns")) === "yarn" ? "yarn" : "mojmap";
   const kind = VIEW_KINDS.find((k) => k === link.get("view"));
-  if (kind) return withView(tabs, { kind, target: parseTarget(target), version, namespace });
-  const line = Number(link.get("line")) || undefined;
-  return withClass(tabs, { names: { [namespace]: target }, version, namespace, reveal: line ? { line } : undefined });
+  if (kind) return withView(prev, { kind, target: parseTarget(target), version, namespace });
+  const line = Number(link.get("line")) || (back ? 1 : undefined);
+  return withClass(prev, { names: { [namespace]: target }, version, namespace, reveal: line ? { line, back } : undefined });
 }
 
 /** The parameters of the address that name one tab. */
@@ -117,45 +126,72 @@ function tabLink(tab: Tab | undefined, version: string | undefined, namespace: S
 const oneOf = <T extends string>(value: string | null, options: readonly T[], fallback: T): T =>
   options.find((o) => o === value) ?? fallback;
 
+/** The state that the address holds, apart from the tab. */
+const stateOf = (link: URLSearchParams) => ({
+  explorer: oneOf<"mappings" | "resources">(link.get("explorer"), ["mappings", "resources"], "mappings"),
+  version: link.get("version") ?? undefined,
+  sourceNamespace: oneOf<SourceNamespace>(link.get("ns"), ["yarn", "mojmap"], "mojmap"),
+  mode: oneOf<Mode>(link.get("mode"), ["search", "browse", "compare"], "search"),
+  searchNamespace: oneOf<SearchNamespace>(link.get("in"), ["all", "yarn", "mojmap", "intermediary"], "all"),
+  type: oneOf<SearchTarget>(link.get("type"), ["all", "class", "method", "field", "source"], "all"),
+  query: link.get("q") ?? "",
+});
+
 export default function App() {
   const [versions, setVersions] = useState<VersionInfo[] | null>(null);
   const [versionsError, setVersionsError] = useState<string | null>(null);
-  const [link] = useState(readLink);
-  const [selectedVersion, setSelectedVersion] = useState<string | undefined>(link.get("version") ?? undefined);
+  const [start] = useState(() => ({ ...stateOf(readLink()), ...initialTabs(readLink()) }));
+  const [selectedVersion, setSelectedVersion] = useState(start.version);
   const [showSnapshots, setShowSnapshots] = useState(false);
   // The preference. A version with names in the other namespace alone is shown in that one.
-  const [sourceNamespace, setSourceNamespace] = useState(oneOf<SourceNamespace>(link.get("ns"), ["yarn", "mojmap"], "mojmap"));
-  const [mode, setMode] = useState(oneOf<Mode>(link.get("mode"), ["search", "browse", "compare"], "search"));
+  const [sourceNamespace, setSourceNamespace] = useState(start.sourceNamespace);
+  const [mode, setMode] = useState(start.mode);
   // The mappings of the game and the resources of the game share nothing but the header, so the switch
   // replaces the whole layout instead of a pane inside it.
-  const [explorer, setExplorer] = useState(
-    oneOf<"mappings" | "resources">(link.get("explorer"), ["mappings", "resources"], "mappings"),
-  );
+  const [explorer, setExplorer] = useState(start.explorer);
 
-  const [searchNamespace, setSearchNamespace] = useState(
-    oneOf<SearchNamespace>(link.get("in"), ["all", "yarn", "mojmap", "intermediary"], "all"),
-  );
-  const [type, setType] = useState(
-    oneOf<SearchTarget>(link.get("type"), ["all", "class", "method", "field", "source"], "all"),
-  );
-  const [query, setQuery] = useState(link.get("q") ?? "");
+  const [searchNamespace, setSearchNamespace] = useState(start.searchNamespace);
+  const [type, setType] = useState(start.type);
+  const [query, setQuery] = useState(start.query);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | undefined>(undefined);
   const [response, setResponse] = useState<SearchResponse | undefined>(undefined);
 
-  const [initial] = useState(() => initialTabs(link));
-  const [tabs, setTabs] = useState<Tab[]>(initial.tabs);
-  const [activeKey, setActiveKey] = useState<string | undefined>(initial.key);
+  const [tabs, setTabs] = useState(start.tabs);
+  const [activeKey, setActiveKey] = useState(start.key);
 
   // A tab loads when it first comes to the front, so a refresh does not load all of them.
   const [opened] = useState(() => new Set<string>());
   if (activeKey) opened.add(activeKey);
 
-  const debouncedQuery = useDebounced(query, 150);
+  const [debouncedQuery, setDebouncedQuery] = useDebounced(query, 150);
+
+  // An address holds the state of its own page alone. The rest stays as it is.
+  useRestore((link) => {
+    const state = stateOf(link);
+    setExplorer(state.explorer);
+    if (state.explorer === "resources") return;
+    if (state.version) setSelectedVersion(state.version);
+    setSourceNamespace(state.sourceNamespace);
+    setMode(state.mode);
+    if (state.mode === "compare") return;
+    if (state.mode === "search") {
+      setSearchNamespace(state.searchNamespace);
+      setType(state.type);
+      setQuery(state.query);
+      setDebouncedQuery(state.query);
+    }
+    setTabs((prev) => {
+      const { tabs, key } = withLink(prev, link, true);
+      setActiveKey(key);
+      return tabs;
+    });
+  });
 
   // The header has one switch for the three pages. Compare is a mode in the address, as it was before.
   const page = explorer === "resources" ? "resources" : mode === "compare" ? "compare" : "mappings";
   const openPage = (next: string) => {
+    startStep();
     setExplorer(next === "resources" ? "resources" : "mappings");
     if (next !== "resources") setMode(next === "compare" ? "compare" : "search");
   };
@@ -170,6 +206,7 @@ export default function App() {
       if (!isSearch) return;
       e.preventDefault();
       e.stopPropagation();
+      startStep();
       setExplorer("mappings");
       setMode("search");
       window.setTimeout(() => document.querySelector<HTMLInputElement>(".search-input")?.select());
@@ -258,6 +295,7 @@ export default function App() {
       const version = req.version ?? selectedVersion;
       if (!version) return;
       const next = { ...req, version, namespace: req.namespace ?? namespaceOf(version) };
+      startStep();
       setTabs((prev) => {
         const { tabs, key } = withClass(prev, next);
         setActiveKey(key);
@@ -268,6 +306,7 @@ export default function App() {
   );
 
   const openView = useCallback((req: OpenViewRequest) => {
+    startStep();
     setTabs((prev) => {
       const { tabs, key } = withView(prev, req);
       setActiveKey(key);
@@ -281,6 +320,7 @@ export default function App() {
 
   // Compare reads its state out of the address when it opens.
   const openCompare = useCallback(({ namespace, ...pair }: OpenCompareRequest) => {
+    startStep();
     updateLink({ ...pair, as: "source" });
     setSourceNamespace(namespace);
     setMode("compare");
@@ -308,6 +348,17 @@ export default function App() {
     return versions && <ValidateView tab={tab} versions={versions} />;
   };
 
+  const startPage = (
+    <StartPage
+      onSearch={(q) => {
+        startStep();
+        setMode("search");
+        setQuery(q);
+      }}
+      onPage={openPage}
+    />
+  );
+
   const main = (() => {
     if (versionsError) {
       return (
@@ -316,27 +367,23 @@ export default function App() {
         </p>
       );
     }
-    if (tabs.length === 0) {
-      return (
-        <StartPage
-          onSearch={(q) => {
-            setMode("search");
-            setQuery(q);
-          }}
-          onPage={openPage}
-        />
-      );
-    }
+    if (tabs.length === 0) return startPage;
     return (
       <div className="editor-area">
         <Tabs
           type="editable-card"
           hideAdd
           size="small"
-          activeKey={activeKey}
-          onChange={setActiveKey}
+          // Without a key, antd would mark the first tab.
+          activeKey={activeKey ?? ""}
+          onChange={(key) => {
+            startStep();
+            setActiveKey(key);
+          }}
           onEdit={(key, action) => {
-            if (action === "remove") closeTab(key as string);
+            if (action !== "remove") return;
+            if (key === activeKey) startStep();
+            closeTab(key as string);
           }}
           items={tabs.map((t) => ({
             key: t.key,
@@ -344,6 +391,7 @@ export default function App() {
           }))}
         />
         <div className="editor-content">
+          {!active && startPage}
           {/* Keep every opened tab mounted (hide inactive ones) so switching tabs preserves each
               view's scroll position and its local toggles instead of remounting from scratch. */}
           {tabs.filter((t) => opened.has(t.key)).map((t) => (
@@ -407,13 +455,19 @@ export default function App() {
                   <Sidebar
                     versions={versions}
                     selectedVersion={selectedVersion}
-                    onVersion={setSelectedVersion}
+                    onVersion={(version) => {
+                      startStep();
+                      setSelectedVersion(version);
+                    }}
                     showSnapshots={showSnapshots}
                     onShowSnapshots={setShowSnapshots}
                     sourceNamespace={namespaceOf(selectedVersion)}
                     onSourceNamespace={setSourceNamespace}
                     mode={mode}
-                    onMode={setMode}
+                    onMode={(next) => {
+                      startStep();
+                      setMode(next);
+                    }}
                     query={query}
                     onQuery={setQuery}
                     settledQuery={debouncedQuery}

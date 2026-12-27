@@ -17,7 +17,7 @@ import type {
   ResourceHit,
   ResourceVersion,
 } from "../types";
-import { readLink, updateLink } from "../link";
+import { readLink, startStep, updateLink, useRestore } from "../link";
 import { messageOf } from "../util";
 import "../monaco/setup";
 
@@ -51,19 +51,35 @@ function crumbs(dir: string): string[] {
   return ["", ...parts.map((_, i) => parts.slice(0, i + 1).join("/"))];
 }
 
+/** The state that the address holds. */
+const stateOf = (link: URLSearchParams) => ({
+  branch: link.get("branch") ?? "assets",
+  version: link.get("at") ?? undefined,
+  compare: link.get("against") ?? undefined,
+  panel: (["changes", "search"] as const).find((p) => p === link.get("panel")) ?? ("browse" as const),
+  dir: link.get("dir") ?? parentOf(link.get("path") ?? ""),
+  query: link.get("find") ?? "",
+  searchType: link.get("findIn") === "translation" ? ("translation" as const) : ("content" as const),
+  selected: link.get("path") ?? undefined,
+});
+
+/** `set` for a choice of the user, which Back takes back. */
+const step = <T,>(set: (value: T) => void) => (value: T) => {
+  startStep();
+  set(value);
+};
+
 export function ResourcesView() {
   const [versions, setVersions] = useState<ResourceVersion[] | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
 
-  const [link] = useState(readLink);
-  const [branch, setBranch] = useState(link.get("branch") ?? "assets");
-  const [version, setVersion] = useState<string | undefined>(link.get("at") ?? undefined);
-  const [compare, setCompare] = useState<string | undefined>(link.get("against") ?? undefined);
-  const [panel, setPanel] = useState<"browse" | "changes" | "search">(
-    (["changes", "search"] as const).find((p) => p === link.get("panel")) ?? "browse",
-  );
+  const [start] = useState(() => stateOf(readLink()));
+  const [branch, setBranch] = useState(start.branch);
+  const [version, setVersion] = useState(start.version);
+  const [compare, setCompare] = useState(start.compare);
+  const [panel, setPanel] = useState(start.panel);
 
-  const [dir, setDir] = useState(link.get("dir") ?? parentOf(link.get("path") ?? ""));
+  const [dir, setDir] = useState(start.dir);
   const [entries, setEntries] = useState<ResourceEntry[]>([]);
   const [treeError, setTreeError] = useState<string | undefined>(undefined);
 
@@ -71,15 +87,13 @@ export function ResourcesView() {
   const [changesLoading, setChangesLoading] = useState(false);
   const [changesError, setChangesError] = useState<string | undefined>(undefined);
 
-  const [query, setQuery] = useState(link.get("find") ?? "");
-  const [searchType, setSearchType] = useState<"content" | "translation">(
-    link.get("findIn") === "translation" ? "translation" : "content",
-  );
+  const [query, setQuery] = useState(start.query);
+  const [searchType, setSearchType] = useState(start.searchType);
   const [hits, setHits] = useState<ResourceHit[] | null>(null);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | undefined>(undefined);
 
-  const [selected, setSelected] = useState<string | undefined>(link.get("path") ?? undefined);
+  const [selected, setSelected] = useState(start.selected);
   const [history, setHistory] = useState<ResourceHistoryEntry[]>([]);
   const [text, setText] = useState<string | null>(null);
   const [textBefore, setTextBefore] = useState<string | null>(null);
@@ -97,6 +111,19 @@ export function ResourcesView() {
       });
     return () => controller.abort();
   }, []);
+
+  useRestore((link) => {
+    const state = stateOf(link);
+    setBranch(state.branch);
+    setVersion((cur) => state.version ?? cur);
+    setCompare(state.compare);
+    setPanel(state.panel);
+    setDir(state.dir);
+    setSelected(state.selected);
+    if (state.panel !== "search") return;
+    setQuery(state.query);
+    setSearchType(state.searchType);
+  });
 
   // Keep the address on what is shown.
   useEffect(() => {
@@ -264,6 +291,7 @@ export function ResourcesView() {
               key={i}
               className="resource-hit"
               onClick={() => {
+                startStep();
                 setBranch(hit.branch);
                 setSelected(hit.path);
                 setDir(parentOf(hit.path));
@@ -294,7 +322,7 @@ export function ResourcesView() {
             <li
               key={change.path}
               className={`resource-change resource-${change.changeType}${change.path === selected ? " selected" : ""}`}
-              onClick={() => setSelected(change.path)}
+              onClick={() => step(setSelected)(change.path)}
             >
               <span className={`badge badge-${change.changeType}`}>{change.changeType[0].toUpperCase()}</span>
               <span className="resource-path">{change.path}</span>
@@ -307,20 +335,20 @@ export function ResourcesView() {
     return (
       <ul className="resource-list">
         {dir && (
-          <li className="resource-dir" onClick={() => setDir(parentOf(dir))}>
+          <li className="resource-dir" onClick={() => step(setDir)(parentOf(dir))}>
             ..
           </li>
         )}
         {entries.map((entry) =>
           entry.directory ? (
-            <li key={entry.path} className="resource-dir" onClick={() => setDir(entry.path.replace(/\/$/, ""))}>
+            <li key={entry.path} className="resource-dir" onClick={() => step(setDir)(entry.path.replace(/\/$/, ""))}>
               {entry.name}/
             </li>
           ) : (
             <li
               key={entry.path}
               className={`resource-file${entry.path === selected ? " selected" : ""}`}
-              onClick={() => setSelected(entry.path)}
+              onClick={() => step(setSelected)(entry.path)}
             >
               <span className="resource-path">{entry.name}</span>
               <span className="resource-size">{entry.size != null && sizeText(entry.size)}</span>
@@ -394,6 +422,7 @@ export function ResourcesView() {
           value={branch}
           options={BRANCHES.map((b) => ({ value: b, label: b }))}
           onChange={(b) => {
+            startStep();
             setBranch(b);
             setDir("");
             setSelected(undefined);
@@ -406,7 +435,7 @@ export function ResourcesView() {
           placeholder="version"
           value={version}
           options={options}
-          onChange={setVersion}
+          onChange={step(setVersion)}
           optionFilterProp="label"
         />
         <span className="compare-arrow">vs</span>
@@ -418,7 +447,7 @@ export function ResourcesView() {
           placeholder="compare against…"
           value={compare}
           options={options}
-          onChange={(value) => setCompare(value ?? undefined)}
+          onChange={(value) => step(setCompare)(value ?? undefined)}
           optionFilterProp="label"
         />
         <Segmented
@@ -429,7 +458,7 @@ export function ResourcesView() {
             { value: "changes", label: "Changes" },
             { value: "search", label: "Search" },
           ]}
-          onChange={(value) => setPanel(value as typeof panel)}
+          onChange={(value) => step(setPanel)(value as typeof panel)}
         />
         {panel === "search" && (
           <>
@@ -460,7 +489,7 @@ export function ResourcesView() {
               {panel === "browse" && (
                 <div className="resource-crumbs">
                   {crumbs(dir).map((crumb) => (
-                    <span key={crumb} onClick={() => setDir(crumb)}>
+                    <span key={crumb} onClick={() => step(setDir)(crumb)}>
                       {crumb === "" ? branch : crumb.slice(crumb.lastIndexOf("/") + 1)}
                     </span>
                   ))}
@@ -485,7 +514,7 @@ export function ResourcesView() {
                         label: `${entry.fromVersion} … ${entry.toVersion} (${sizeText(entry.size)})`,
                       }))}
                       onChange={(i: number | null) => {
-                        if (i !== null) showRange(history[i]);
+                        if (i !== null) step(showRange)(history[i]);
                       }}
                     />
                   )}

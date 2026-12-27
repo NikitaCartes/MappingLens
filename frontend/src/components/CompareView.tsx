@@ -5,7 +5,7 @@ import { Button, Checkbox, Input, Segmented, Select, Spin, Tabs } from "antd";
 import { fetchBytecode, fetchDiff, fetchDiffFiles, fetchPatch, fetchSource, patchDownloadUrl, ApiRequestError } from "../api";
 import type { DiffEntryItem, DiffResponse, FileDiffResponse, SourceNamespace, VersionInfo } from "../types";
 import { availableNamespace, messageOf, simpleClassName } from "../util";
-import { readLink, updateLink } from "../link";
+import { readLink, startStep, updateLink, useRestore } from "../link";
 import "../monaco/setup";
 
 /** `selectedFile` that means the whole version-to-version patch. It can take tens of megabytes. */
@@ -100,6 +100,9 @@ function SymbolColumn({ title, items, total, onAll }: { title: string; items: Di
   );
 }
 
+const viewModeOf = (link: URLSearchParams): "patch" | "source" | "bytecode" =>
+  (["source", "bytecode"] as const).find((m) => m === link.get("as")) ?? "patch";
+
 interface Props {
   versions: VersionInfo[];
   initialTo?: string;
@@ -142,9 +145,7 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
   const [error, setError] = useState<string | undefined>(undefined);
 
   const [selectedFile, setSelectedFile] = useState<string>(link.get("file") ?? "");
-  const [viewMode, setViewMode] = useState<"patch" | "source" | "bytecode">(
-    (["source", "bytecode"] as const).find((m) => m === link.get("as")) ?? "patch",
-  );
+  const [viewMode, setViewMode] = useState(viewModeOf(link));
   const [patch, setPatch] = useState("");
   const [patchStatus, setPatchStatus] = useState<"idle" | "loading" | "ready" | "empty" | "error">("idle");
   const [patchError, setPatchError] = useState<string | undefined>(undefined);
@@ -217,6 +218,7 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
   };
 
   const openFile = (path: string, at: 1 | -1 = 1) => {
+    startStep();
     edge.current = at;
     shown.current = null;
     setSelectedFile(path);
@@ -224,6 +226,7 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
 
   // Another pair of versions has other files.
   const pick = <T,>(set: (value: T) => void) => (value: T) => {
+    startStep();
     set(value);
     setSelectedFile("");
   };
@@ -233,6 +236,14 @@ export function CompareView({ versions, initialTo, namespace: preferred, onNames
   // files in full, not just the patch). A 404 on one side (added/removed class) becomes an empty
   // side so the diff shows a full add/remove.
   const isWhole = selectedFile === WHOLE_PATCH;
+
+  useRestore((link) => {
+    setFrom(link.get("from") ?? defaultFrom);
+    setTo(link.get("to") ?? defaultTo);
+    edge.current = 1;
+    setSelectedFile(link.get("file") ?? "");
+    setViewMode(viewModeOf(link));
+  });
 
   useEffect(() => {
     updateLink({
